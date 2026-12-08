@@ -230,8 +230,16 @@ void AroThermModbus::loop() {
   }
 
   if (!got_byte && !this->adu_.empty() && this->now_us_() - this->last_byte_us_ > STUCK_ADU_TIMEOUT_US) {
-    ESP_LOGW(TAG, "[%s] incomplete message discarded after %ums idle: [%s]", this->timestamp_().c_str(),
-             (unsigned) (STUCK_ADU_TIMEOUT_US / 1000), to_hex_(this->adu_.data(), this->adu_.size()).c_str());
+    // A lone 0x00 between messages is the line settling as the bus turns
+    // around - several per poll on some adapters, carrying nothing. Only
+    // VERBOSE shows it; anything longer is a real fragment and stays a warning.
+    if (this->adu_.size() == 1 && this->adu_[0] == 0x00) {
+      ESP_LOGV(TAG, "[%s] lone 0x00 discarded after %ums idle", this->timestamp_().c_str(),
+               (unsigned) (STUCK_ADU_TIMEOUT_US / 1000));
+    } else {
+      ESP_LOGW(TAG, "[%s] incomplete message discarded after %ums idle: [%s]", this->timestamp_().c_str(),
+               (unsigned) (STUCK_ADU_TIMEOUT_US / 1000), to_hex_(this->adu_.data(), this->adu_.size()).c_str());
+    }
     this->adu_.clear();
   }
   // Nothing arriving and nothing pending: report what was discarded now, so

@@ -16,6 +16,10 @@ configuration key, with the name used in the example
   standby that cuts traffic from about 3,000 states a minute to about 60.
   `heartbeat: 0s` restores the old behaviour. Automations on `on_value`
   now run on changes and heartbeats rather than on every poll.
+- A single `0x00` byte left over between messages - several per poll on
+  some RS-485 adapters, from the line settling as the bus turns around - is
+  now logged at `VERBOSE` instead of as an `incomplete message discarded`
+  warning. Longer fragments are still warnings.
 
 ## [v0.10.0] - 2026-11-19
 
