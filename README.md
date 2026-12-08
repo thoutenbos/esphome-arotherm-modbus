@@ -334,9 +334,12 @@ Two more sensors are computed entirely in ESPHome
 register:
 
 - `Heat Pump COP` - `Heat Output` divided by `Electric Power Consumption`.
-  Unavailable (rather than `0`) while the compressor is stopped or below
-  50 W electric draw, so idle time does not drag averages and long-term
-  statistics down.
+  Unknown - neither `0` nor the last value held over - while the
+  compressor is stopped, below 50 W electric draw, and for the first two
+  minutes of each run. `Heat Output` is worked out from the water
+  temperatures, so it reads 0 when the compressor starts and lags while
+  the water warms; without the delay every start logs a COP of 0 climbing
+  through 1 to 3.
 - `Carnot Efficiency` (%) - `Heat Pump COP` as a fraction of the Carnot
   COP between the mean of flow and return and the air inlet temperature.
   That takes the weather and the flow temperature out of the figure and

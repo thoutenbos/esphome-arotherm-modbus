@@ -205,9 +205,13 @@ arotherm_modbus:
 
 # --- Calculated values -------------------
 sensor:
-  # Heat Output (W) over electric power (W). Unavailable rather than zero
-  # while the compressor is stopped: a COP has no value when nothing runs,
-  # and zeroes would drag every average and long-term statistic down.
+  # Heat Output (W) over electric power (W). Unknown (NaN), not zero and
+  # not the last value, while the compressor is stopped: a COP has no value
+  # when nothing runs, and zeroes or a stale reading held through the off
+  # time would skew every average and long-term statistic. The first two
+  # minutes of each run are skipped too: Heat Output is worked out from the
+  # water temperatures, so it reads 0 at a start and lags for a minute or so
+  # while the water warms, giving a COP of 0 rising through 1 to 3.
   - platform: template
     name: "Heat Pump COP"
     id: heat_pump_cop
@@ -216,13 +220,20 @@ sensor:
     state_class: measurement
     update_interval: 10s
     lambda: |-
+      static uint32_t running_since = 0;
       float heat_w = id(heat_output).state;
       float electric_w = id(electric_power_consumption).state;
       float rps = id(compressor_speed).state;
-      if (std::isnan(heat_w) || std::isnan(electric_w) || std::isnan(rps))
-        return {};
-      if (rps <= 0.0f || electric_w < 50.0f)
-        return {};
+      if (std::isnan(rps) || rps <= 0.0f) {
+        running_since = 0;
+        return NAN;
+      }
+      if (running_since == 0)
+        running_since = millis();
+      if (millis() - running_since < 120000)
+        return NAN;
+      if (std::isnan(heat_w) || std::isnan(electric_w) || electric_w < 50.0f || heat_w <= 0.0f)
+        return NAN;
       return heat_w / electric_w;
 
   # Second-law efficiency: how much of the thermodynamic ceiling the machine
@@ -234,7 +245,7 @@ sensor:
   # T_hot is the mean of flow and return, the sink temperature the condenser
   # works against; T_cold is the air inlet, what the evaporator actually sees
   # (outside_temp is a damped controller value). It chains off Heat Pump COP,
-  # so it is unavailable while the compressor is stopped.
+  # so it is unknown whenever that is.
   - platform: template
     name: "Carnot Efficiency"
     id: carnot_efficiency
@@ -249,11 +260,11 @@ sensor:
       float t_ret = id(return_temp).state;
       float t_air = id(air_inlet_temp).state;
       if (std::isnan(cop) || std::isnan(t_flow) || std::isnan(t_ret) || std::isnan(t_air))
-        return {};
+        return NAN;
       if (cop <= 0.0f)
-        return {};
+        return NAN;
       float t_hot = (t_flow + t_ret) * 0.5f + 273.15f;
       float lift = t_hot - (t_air + 273.15f);
       if (lift < 1.0f)
-        return {};
+        return NAN;
       return 100.0f * cop / (t_hot / lift);

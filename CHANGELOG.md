@@ -16,6 +16,13 @@ configuration key, with the name used in the example
   standby that cuts traffic from about 3,000 states a minute to about 60.
   `heartbeat: 0s` restores the old behaviour. Automations on `on_value`
   now run on changes and heartbeats rather than on every poll.
+- **`Heat Pump COP`** in the example configuration no longer reads `0` at
+  each compressor start, and no longer holds its last value through the
+  time the compressor is off. It publishes unknown (NaN) instead of
+  skipping a publish, and waits two minutes into each run, until
+  `Heat Output` has caught up with the warming water. `Carnot Efficiency`
+  follows it. Copy the two lambdas into an existing configuration to pick
+  this up.
 - A single `0x00` byte left over between messages - several per poll on
   some RS-485 adapters, from the line settling as the bus turns around - is
   now logged at `VERBOSE` instead of as an `incomplete message discarded`
