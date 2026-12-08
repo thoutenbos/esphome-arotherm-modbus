@@ -352,7 +352,7 @@ def test_hygiene(sensors, errors) -> int:
         if in_block and re.match(r"^\S", line):
             break
         m = re.match(r"^  #? ?([a-z0-9_]+):", line) if in_block else None
-        if m and m.group(1) not in ("time_id", "rx_pin", "baud_rate", "id"):
+        if m and m.group(1) not in ("time_id", "rx_pin", "baud_rate", "heartbeat", "id"):
             if m.group(1) not in keys:
                 errors.append("arotherm-modbus.yaml uses unknown sensor key %s" % m.group(1))
             else:
