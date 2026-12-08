@@ -414,8 +414,19 @@ float AroThermModbus::scale_value_(Scale scale, int32_t raw) {
   }
 }
 
+bool AroThermModbus::should_publish_(RegisterSensor &rs, uint32_t raw) {
+  const uint32_t now = this->last_byte_us_;
+  if (rs.published && raw == rs.last_raw && this->heartbeat_us_ != 0 &&
+      now - rs.last_publish_us < this->heartbeat_us_)
+    return false;
+  rs.published = true;
+  rs.last_raw = raw;
+  rs.last_publish_us = now;
+  return true;
+}
+
 void AroThermModbus::publish_block_(const uint8_t *data, size_t header_len, uint16_t base_register, size_t count) {
-  for (const auto &rs : this->sensors_) {
+  for (auto &rs : this->sensors_) {
     if (rs.register_address < base_register || rs.register_address >= base_register + count)
       continue;
     const size_t offset = rs.register_address - base_register;
@@ -428,7 +439,7 @@ void AroThermModbus::publish_block_(const uint8_t *data, size_t header_len, uint
                             ((uint32_t) data[byte_off + 2] << 8) | (uint32_t) data[byte_off + 3];
       float value;
       memcpy(&value, &bits, sizeof(value));
-      if (std::isfinite(value))
+      if (std::isfinite(value) && this->should_publish_(rs, bits))
         rs.sensor->publish_state(value);
       continue;
     }
@@ -438,6 +449,8 @@ void AroThermModbus::publish_block_(const uint8_t *data, size_t header_len, uint
     // temperature is -2048 C and is always this; other scales name their own
     // word, because 0xFFFF can be a legitimate state elsewhere.
     if (word == rs.no_value || (rs.scale == Scale::D2C && word == 0x8000))
+      continue;
+    if (!this->should_publish_(rs, word))
       continue;
     const int32_t raw = rs.scale == Scale::URAW ? (int32_t) word : (int32_t) (int16_t) word;
     rs.sensor->publish_state(scale_value_(rs.scale, raw));

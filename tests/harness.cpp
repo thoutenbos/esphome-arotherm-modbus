@@ -9,6 +9,8 @@
 //                         character time (573 us) per byte
 //   I 150000              advance the clock (bus idle)
 //   N                     start over with a fresh component, same sensors
+//   H 60000               heartbeat in ms for this component (after N);
+//                         0 - publish every poll - until set
 //   E                     echo "E" (marks the end of a case in the output)
 //
 // Output, one event per line, in the order the component produced them:
@@ -112,6 +114,9 @@ int main() {
   auto rebuild = [&]() {
     component = std::make_unique<Harness>();
     component->set_time(&clock);
+    // Every poll published, so each ADU's publishes can be compared with the
+    // reference decoder; cases that test change-only publishing send H.
+    component->set_heartbeat_ms(0);
     sensors.clear();
     for (size_t i = 0; i < defs.size(); i++) {
       auto s = std::make_unique<esphome::sensor::Sensor>();
@@ -159,6 +164,10 @@ int main() {
       unsigned long us;
       in >> us;
       now_us += (uint32_t) us;
+    } else if (cmd == "H") {
+      unsigned long ms;
+      in >> ms;
+      component->set_heartbeat_ms((uint32_t) ms);
     } else if (cmd == "N") {
       rebuild();
     } else if (cmd == "E") {

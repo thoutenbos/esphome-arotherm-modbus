@@ -39,6 +39,9 @@ time:
 arotherm_modbus:
   time_id: ha_time
   rx_pin: 21
+  # Values go out when they change, and unchanged ones are republished this
+  # often. 0s publishes every poll (about every 1.2 s).
+  heartbeat: 60s
 
   # --- Temperatures ---
   air_inlet_temp:

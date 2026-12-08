@@ -102,6 +102,35 @@ pin works if you wire elsewhere.
    actually been seen since boot - no data right after a fresh flash is
    expected, not a fault.
 
+### How often values are published
+
+The bus repeats every register about once every 1.2 seconds. A numeric
+sensor is published when its register changes, and an unchanged value is
+republished once a minute, so Home Assistant sees changes within a poll
+without receiving 60-odd identical states a second. The text sensors are
+published only when they change. Set the interval with `heartbeat`:
+
+```yaml
+arotherm_modbus:
+  heartbeat: 60s   # default; at most 30min. 0s publishes every poll, as before v0.11
+```
+
+Some registers move by one step on almost every poll even when nothing is
+happening: Delta T, Building Circuit Flow, and the 1/16 K steps of the
+temperatures. Change detection can't catch these. Smooth or rate-limit
+them with ESPHome's own sensor filters, per sensor:
+
+```yaml
+  delta_t:
+    name: "Delta T"
+    filters:
+      - throttle_average: 30s   # one averaged value every 30 s
+  building_circuit_flow:
+    name: "Building Circuit Flow"
+    filters:
+      - delta: 10               # only when it moves by 10 l/h or more
+```
+
 ## Decoded fields
 
 The firmware validates every reassembled message against the standard

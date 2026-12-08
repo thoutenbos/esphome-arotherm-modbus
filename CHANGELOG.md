@@ -5,6 +5,18 @@ configuration key, with the name used in the example
 [`arotherm-modbus.yaml`](arotherm-modbus.yaml) and the register they read;
 [`REGISTERS.md`](REGISTERS.md) has the evidence for each.
 
+## [Unreleased]
+
+### Changed
+
+- **Values are published when they change**, with unchanged ones
+  republished every `heartbeat` (new option, default `60s`, at most
+  `30min`). Before this, every register went to Home Assistant on every
+  poll, about every 1.2 seconds, whether it had moved or not. On a unit in
+  standby that cuts traffic from about 3,000 states a minute to about 60.
+  `heartbeat: 0s` restores the old behaviour. Automations on `on_value`
+  now run on changes and heartbeats rather than on every poll.
+
 ## [v0.10.0] - 2026-11-19
 
 Eleven new sensors, "no sensor fitted" handling, and the outdoor unit's

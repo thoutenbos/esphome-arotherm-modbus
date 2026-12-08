@@ -97,16 +97,22 @@ class Run:
         self.unframed = b""
 
 
-def run_firmware(exe: str, sensors, streams: list[list[bytes]]) -> list[Run]:
+def run_firmware(exe: str, sensors, streams: list[list[bytes]], heartbeats=None) -> list[Run]:
     """Feed each stream (a list of byte chunks, bus-idle between chunks) to a
-    fresh component instance."""
+    fresh component instance. An int in a stream is extra bus idle in us.
+    heartbeats, if given, is each stream's heartbeat in ms (None: every poll)."""
     lines = ["S %04X %s" % (s.register, s.scale.upper())
              + ("" if s.no_value is None else " %04X" % s.no_value)
              for s in sensors]
     lines += ["T %04X %s" % (reg, kind.upper()) for _, reg, kind in TEXT_SENSORS]
-    for chunks in streams:
+    for n, chunks in enumerate(streams):
         lines.append("N")
+        if heartbeats and heartbeats[n] is not None:
+            lines.append("H %d" % heartbeats[n])
         for chunk in chunks:
+            if isinstance(chunk, int):
+                lines.append("I %d" % chunk)
+                continue
             for k in range(0, len(chunk), 256):
                 lines.append("B " + chunk[k:k + 256].hex(" "))
             lines.append("I %d" % IDLE_GAP_US)
@@ -298,12 +304,15 @@ def test_datasets(exe, sensors, args, errors) -> int:
 
 def test_unit(exe, sensors, args, errors) -> int:
     cases = [c for c in unit_cases.CASES if not args.k or args.k in c["name"]]
-    runs = run_firmware(exe, sensors, [c["chunks"] for c in cases])
+    runs = run_firmware(exe, sensors, [c["chunks"] for c in cases], [c.get("heartbeat_ms") for c in cases])
     for case, run in zip(cases, runs):
         before = len(errors)
-        stream = b"".join(case["chunks"])
+        stream = b"".join(c for c in case["chunks"] if not isinstance(c, int))
         expected_adus = modbus_ref.split_adus(stream)
-        compare_to_reference(run, sensors, expected_adus, errors, case["name"])
+        # The reference decodes every poll; with a heartbeat set, the case's
+        # own publish list is the whole check.
+        if case.get("heartbeat_ms") is None:
+            compare_to_reference(run, sensors, expected_adus, errors, case["name"])
         got = [p for _, pubs, _ in run.adus for p in pubs]
         if not same_publishes(got, case["publish"]):
             errors.append("%s:\n      published %s\n      expected  %s" % (case["name"], got, case["publish"]))
