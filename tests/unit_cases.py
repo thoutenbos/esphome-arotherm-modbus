@@ -5,7 +5,9 @@ tests/data/ show the component works on real traffic; these pin down the
 edges that real traffic only hits by chance.
 
 A case is a list of byte chunks fed in order (with a bus-idle gap between
-chunks) and the exact (sensor key, value) publishes expected, in order.
+chunks; an int is extra bus idle in microseconds) and the exact (sensor key,
+value) publishes expected, in order. Cases run with every poll published,
+unless they set "heartbeat_ms".
 """
 import struct
 
@@ -61,6 +63,13 @@ def expect_2000(n):
         ("mains_voltage", 0x1B, div50), ("active_current", 0x1C, div1000),
     ]
     return [(k, f(off)) for k, off, f in table if off < n]
+
+
+def block_2000_flow(flow_raw, n=34):
+    """block_2000(n) with flow_temp (0x200C) set to a raw D2C word."""
+    regs = block_2000(n)
+    regs[0x0C] = flow_raw
+    return regs
 
 
 def block_2100():
@@ -381,5 +390,40 @@ CASES = [
         "name": "ADU trickling in one byte at a time",
         "chunks": [bytes([b]) for b in request(0x2100, 98) + response(block_2100())],
         "publish": EXPECT_2100,
+    },
+    {
+        "name": "heartbeat: an unchanged block is published once",
+        "heartbeat_ms": 60000,
+        "chunks": [request(0x2000, 34), response(block_2000(34)), 1200000,
+                   request(0x2000, 34), response(block_2000(34)), 1200000,
+                   request(0x2200, 73), response(block_2200()), 1200000,
+                   request(0x2200, 73), response(block_2200())],
+        "publish": expect_2000(34) + [("delta_t", 1.8125), ("lockout_duration", 480.0)],
+    },
+    {
+        "name": "heartbeat: only the registers that changed are published, floats included",
+        "heartbeat_ms": 60000,
+        "chunks": [request(0x2000, 34), response(block_2000(34)), 1200000,
+                   request(0x2000, 34), response(block_2000_flow(0x2C0)), 1200000,
+                   request(0x2200, 73), response(block_2200()), 1200000,
+                   request(0x2200, 73), response(block_2200(delta_t=-0.0625))],
+        "publish": expect_2000(34) + [("flow_temp", 44.0), ("delta_t", 1.8125), ("lockout_duration", 480.0),
+                                      ("delta_t", -0.0625)],
+    },
+    {
+        "name": "heartbeat: an unchanged value is republished once the heartbeat has passed",
+        "heartbeat_ms": 60000,
+        "chunks": [request(0x2200, 73), response(block_2200()), 30000000,
+                   request(0x2200, 73), response(block_2200()), 30000000,
+                   request(0x2200, 73), response(block_2200())],
+        "publish": [("delta_t", 1.8125), ("lockout_duration", 480.0)] * 2,
+    },
+    {
+        "name": "heartbeat: a change back to an earlier value is still a change",
+        "heartbeat_ms": 60000,
+        "chunks": [request(0x2200, 73), response(block_2200()),
+                   request(0x2200, 73), response(block_2200(delta_t=2.0)),
+                   request(0x2200, 73), response(block_2200())],
+        "publish": [("delta_t", 1.8125), ("lockout_duration", 480.0), ("delta_t", 2.0), ("delta_t", 1.8125)],
     },
 ]

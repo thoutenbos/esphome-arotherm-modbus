@@ -21,6 +21,10 @@ class AroThermModbus : public Component {
   void set_rx_pin(int pin) { this->rx_pin_ = pin; }
   void set_baud_rate(uint32_t baud) { this->baud_rate_ = baud; }
   void set_time(time::RealTimeClock *time) { this->time_ = time; }
+  // A numeric sensor is published when its register changes, and otherwise
+  // again once this much time has passed since its last publish. 0 publishes
+  // every poll (about every 1.2 s), as versions before 0.11 did.
+  void set_heartbeat_ms(uint32_t ms) { this->heartbeat_us_ = ms * 1000u; }
 
   enum class Scale : uint8_t {
     RAW,
@@ -47,7 +51,7 @@ class AroThermModbus : public Component {
   // stays unknown rather than carrying a scaled sentinel.
   void add_sensor(uint16_t register_address, Scale scale, sensor::Sensor *sensor,
                   uint32_t no_value = NO_SENTINEL) {
-    this->sensors_.push_back({register_address, scale, sensor, no_value});
+    this->sensors_.push_back({register_address, scale, sensor, no_value, false, 0, 0});
   }
 
   // Registers published as text rather than as a number.
@@ -155,12 +159,22 @@ class AroThermModbus : public Component {
 
   time::RealTimeClock *time_{nullptr};
 
+  // The bus repeats every register about once a second; most of them sit
+  // still for minutes. A value is published when its raw register bits
+  // change, or when heartbeat_us_ has passed since it was last published.
+  // Times are bus timestamps (process_byte_'s clock), which wrap every 71
+  // minutes - the heartbeat is capped well below that.
   struct RegisterSensor {
     uint16_t register_address;
     Scale scale;
     sensor::Sensor *sensor;
     uint32_t no_value;
+    bool published;
+    uint32_t last_raw;
+    uint32_t last_publish_us;
   };
+  bool should_publish_(RegisterSensor &rs, uint32_t raw);
+  uint32_t heartbeat_us_{60000000};
   std::vector<RegisterSensor> sensors_;
 
   // Text is published on change only: the bus repeats every register about

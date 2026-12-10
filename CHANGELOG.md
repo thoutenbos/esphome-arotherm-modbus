@@ -5,6 +5,29 @@ configuration key, with the name used in the example
 [`arotherm-modbus.yaml`](arotherm-modbus.yaml) and the register they read;
 [`REGISTERS.md`](REGISTERS.md) has the evidence for each.
 
+## [Unreleased]
+
+### Changed
+
+- **Values are published when they change**, with unchanged ones
+  republished every `heartbeat` (new option, default `60s`, at most
+  `30min`). Before this, every register went to Home Assistant on every
+  poll, about every 1.2 seconds, whether it had moved or not. On a unit in
+  standby that cuts traffic from about 3,000 states a minute to about 60.
+  `heartbeat: 0s` restores the old behaviour. Automations on `on_value`
+  now run on changes and heartbeats rather than on every poll.
+- **`Heat Pump COP`** in the example configuration no longer reads `0` at
+  each compressor start, and no longer holds its last value through the
+  time the compressor is off. It publishes unknown (NaN) instead of
+  skipping a publish, and waits two minutes into each run, until
+  `Heat Output` has caught up with the warming water. `Carnot Efficiency`
+  follows it. Copy the two lambdas into an existing configuration to pick
+  this up.
+- A single `0x00` byte left over between messages - several per poll on
+  some RS-485 adapters, from the line settling as the bus turns around - is
+  now logged at `VERBOSE` instead of as an `incomplete message discarded`
+  warning. Longer fragments are still warnings.
+
 ## [v0.10.0] - 2026-11-19
 
 Eleven new sensors, "no sensor fitted" handling, and the outdoor unit's

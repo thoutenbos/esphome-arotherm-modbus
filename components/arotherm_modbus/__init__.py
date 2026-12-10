@@ -34,6 +34,7 @@ TextKind = arotherm_modbus_ns.enum("AroThermModbus::TextKind", is_class=True)
 
 CONF_RX_PIN = "rx_pin"
 CONF_BAUD_RATE = "baud_rate"
+CONF_HEARTBEAT = "heartbeat"
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,13 @@ CONFIG_SCHEMA = cv.All(
             cv.Required(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
             cv.Required(CONF_RX_PIN): cv.int_range(min=0, max=39),
             cv.Optional(CONF_BAUD_RATE, default=19200): cv.int_range(min=1200, max=921600),
+            # Unchanged values are republished this often; changes go out at
+            # once. 0s publishes every poll. Capped because the bus clock it
+            # is measured on wraps every 71 minutes.
+            cv.Optional(CONF_HEARTBEAT, default="60s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(max=cv.TimePeriod(minutes=30)),
+            ),
             **{cv.Optional(d.key): _sensor_schema(d) for d in SENSORS},
             **{cv.Optional(d.key): text_sensor.text_sensor_schema(icon=d.icon) for d in TEXT_SENSORS},
         }
@@ -182,6 +190,7 @@ async def to_code(config):
 
     cg.add(var.set_rx_pin(config[CONF_RX_PIN]))
     cg.add(var.set_baud_rate(config[CONF_BAUD_RATE]))
+    cg.add(var.set_heartbeat_ms(config[CONF_HEARTBEAT].total_milliseconds))
 
     time_ = await cg.get_variable(config[CONF_TIME_ID])
     cg.add(var.set_time(time_))
