@@ -7,6 +7,14 @@ configuration key, with the name used in the example
 
 ## [Unreleased]
 
+### Fixed
+
+- **Builds with ESP-IDF 6** (ESPHome 2026.12 and later), which failed with
+  `soc/uart_periph.h: No such file or directory`
+  ([#7](https://github.com/thoutenbos/esphome-arotherm-modbus/issues/7)).
+  ESP-IDF 6.0 moved the header to `hal/uart_periph.h`; the component now
+  includes whichever exists, so ESP-IDF 5 builds are unchanged.
+
 ### Changed
 
 - **Values are published when they change**, with unchanged ones
