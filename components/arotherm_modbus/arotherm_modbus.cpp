@@ -12,7 +12,13 @@
 #include "hal/uart_hal.h"
 #include "esp_timer.h"
 #include "esp_intr_alloc.h"
+// uart_periph_signal[] moved from soc/ to hal/ in ESP-IDF 6.0 (esp_hal_uart);
+// the struct and its .irq field are unchanged.
+#if __has_include("hal/uart_periph.h")
+#include "hal/uart_periph.h"
+#else
 #include "soc/uart_periph.h"
+#endif
 #include "esp_attr.h"
 #endif
 
