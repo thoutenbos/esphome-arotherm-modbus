@@ -116,24 +116,30 @@ def classify(adu: bytes, last_request: tuple[int, int] | None = None) -> str:
 class SensorSpec:
     key: str
     register: int
-    scale: str  # "raw" | "uraw" | "div10" | "div50" | "div100" | "div1000" | "d2c" | "f32"
+    # "raw" | "uraw" | "div10" | "div50" | "div100" | "div1000" | "d2c" | "f32",
+    # or "flag" for a BinarySensorDef
+    scale: str
     no_value: int | None = None  # raw word meaning "no such sensor on this unit"
 
 
 def load_sensors(path: str = COMPONENT_INIT) -> list[SensorSpec]:
     """SensorDef(key, register, scale, ...) entries of SENSORS in __init__.py,
-    read with ast so ESPHome does not need to be installed."""
-    tree = ast.parse(open(path).read(), path)
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SENSORS" for t in node.targets):
-            specs = []
-            for call in node.value.elts:
-                key, register, scale = (ast.literal_eval(a) for a in call.args[:3])
-                no_value = next((ast.literal_eval(kw.value) for kw in call.keywords
-                                 if kw.arg == "no_value"), None)
-                specs.append(SensorSpec(key, register, scale, no_value))
-            return specs
-    raise RuntimeError("no SENSORS table in " + path)
+    then the BinarySensorDef(key, register, ...) ones of BINARY_SENSORS, read
+    with ast so ESPHome does not need to be installed."""
+    tables = {}
+    for node in ast.parse(open(path).read(), path).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            tables[node.targets[0].id] = node.value
+    specs = []
+    for call in tables["SENSORS"].elts:
+        key, register, scale = (ast.literal_eval(a) for a in call.args[:3])
+        no_value = next((ast.literal_eval(kw.value) for kw in call.keywords
+                         if kw.arg == "no_value"), None)
+        specs.append(SensorSpec(key, register, scale, no_value))
+    for call in tables["BINARY_SENSORS"].elts:
+        key, register = (ast.literal_eval(a) for a in call.args[:2])
+        specs.append(SensorSpec(key, register, "flag"))
+    return specs
 
 
 def signed16(raw: int) -> int:
@@ -184,6 +190,9 @@ class ReferenceDecoder:
     def __init__(self, sensors: list[SensorSpec]):
         self.sensors = sensors
         self.last_request: tuple[int, int] | None = None
+        # sensors with a value now, which a failure turns into an unknown
+        self.known: set[str] = set()
+        self.flags: dict[str, int] = {}
 
     def block_of(self, adu: bytes):
         """(start_register, [raw register values]) carried by a data-bearing
@@ -232,12 +241,31 @@ class ReferenceDecoder:
                     continue
                 v = float32_of(regs[i], regs[i + 1])
                 if math.isfinite(v):
+                    self.known.add(s.key)
                     publishes.append((s.key, v))
+                elif s.key in self.known:
+                    self.known.discard(s.key)
+                    publishes.append((s.key, math.nan))
                 continue
-            # "no sensor fitted" publishes nothing: 0x8000 is -2048 C on any
-            # d2c register, and a spec may name one more word for its scale.
+            if s.scale == "flag":
+                # on change only; anything but 0 and 1 is not a state
+                before = self.flags.pop(s.key, None)
+                if regs[i] in (0, 1):
+                    self.flags[s.key] = regs[i]
+                    if before != regs[i]:
+                        publishes.append((s.key, float(regs[i])))
+                elif before is not None:
+                    publishes.append((s.key, math.nan))
+                continue
+            # "no sensor": 0x8000 is -2048 C on any d2c register, and a spec may
+            # name one more word for its scale. Unknown (NaN) if there was a
+            # value before, and nothing at all if there never was.
             if regs[i] == s.no_value or (s.scale == "d2c" and regs[i] == 0x8000):
+                if s.key in self.known:
+                    self.known.discard(s.key)
+                    publishes.append((s.key, math.nan))
                 continue
+            self.known.add(s.key)
             publishes.append((s.key, scale_value(s.scale, regs[i])))
         # The debug dump only names registers it can place with certainty:
         # a read response needs the matching request seen just before it.

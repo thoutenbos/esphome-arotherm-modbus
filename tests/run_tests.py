@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -58,6 +59,7 @@ IDLE_GAP_US = 5000
 NOISE = [b"\x00", b"\xff\xff", b"\x01", b"\x01\x03", b"\x01\x10\x10\x00", b"\x01\x03\x44\x00\x01", b"\x55\xaa"]
 
 UNFRAMED_LOG = re.compile(r"UNFRAMED bytes=\d+ \[([0-9A-F ]+)\]$")
+INCOMPLETE_LOG = re.compile(r"incomplete message discarded after \d+ms idle: \[([0-9A-F ]+)\]$")
 ADU_LOG = re.compile(r"len=(\d+) \[([0-9A-F ]+)\](?: ascii=\[.*?\])?(?: regs=\[(.*)\])?$")
 
 
@@ -87,7 +89,8 @@ def build_harness(build_dir: str) -> str:
 class Run:
     """What the firmware did with one input: the ADUs it logged, in order,
     each with the publishes its decode produced and its regs=[...] dump,
-    plus any warning/error log lines."""
+    plus any warning/error log lines. published is every publish in order,
+    including those that came from time passing rather than from an ADU."""
 
     def __init__(self):
         self.adus: list[tuple[bytes, list[tuple[str, float]], str]] = []
@@ -95,20 +98,27 @@ class Run:
         self.pending: list[tuple[str, float]] = []
         self.texts: list[tuple[str, str]] = []
         self.unframed = b""
+        self.published: list[tuple[str, float]] = []
+        self.incomplete: list[bytes] = []
+        self.bus: list[bool] = []
+        self.config: list[str] = []
 
 
-def run_firmware(exe: str, sensors, streams: list[list[bytes]], heartbeats=None) -> list[Run]:
+def run_firmware(exe: str, sensors, streams: list[list[bytes]], cases=None) -> list[Run]:
     """Feed each stream (a list of byte chunks, bus-idle between chunks) to a
     fresh component instance. An int in a stream is extra bus idle in us.
-    heartbeats, if given, is each stream's heartbeat in ms (None: every poll)."""
+    cases, if given, are the unit cases the streams are from, for their settings."""
     lines = ["S %04X %s" % (s.register, s.scale.upper())
              + ("" if s.no_value is None else " %04X" % s.no_value)
              for s in sensors]
     lines += ["T %04X %s" % (reg, kind.upper()) for _, reg, kind in TEXT_SENSORS]
     for n, chunks in enumerate(streams):
         lines.append("N")
-        if heartbeats and heartbeats[n] is not None:
-            lines.append("H %d" % heartbeats[n])
+        for command, setting in (("H", "heartbeat_ms"), ("O", "timeout_ms"), ("V", "log_level")):
+            if cases and setting in cases[n]:
+                lines.append("%s %d" % (command, cases[n][setting]))
+        if cases and "config" in cases[n]:
+            lines.append("D")
         for chunk in chunks:
             if isinstance(chunk, int):
                 lines.append("I %d" % chunk)
@@ -124,7 +134,7 @@ def run_firmware(exe: str, sensors, streams: list[list[bytes]], heartbeats=None)
     runs, cur = [], Run()
     for line in proc.stdout.splitlines():
         if line == "E":
-            if cur.pending:
+            if cur.pending and not (cases and "log_level" in cases[len(runs)]):
                 cur.problems.append("publishes not followed by an ADU log line: %r" % cur.pending)
             runs.append(cur)
             cur = Run()
@@ -134,11 +144,21 @@ def run_firmware(exe: str, sensors, streams: list[list[bytes]], heartbeats=None)
         elif line.startswith("P "):
             _, idx, value = line.split()
             cur.pending.append((sensors[int(idx)].key, float(value)))
+            cur.published.append(cur.pending[-1])
+        elif line == "K":
+            cur.pending = []
+        elif line.startswith("C "):
+            cur.bus.append(line == "C 1")
         elif line.startswith("L "):
             level, msg = line[2], line[4:]
             m = ADU_LOG.search(msg) if level == "D" else None
             u = UNFRAMED_LOG.search(msg) if level == "D" else None
-            if u:
+            i = INCOMPLETE_LOG.search(msg) if level == "W" else None
+            if i:
+                cur.incomplete.append(bytes.fromhex(i.group(1)))
+            elif level == "C":
+                cur.config.append(msg)
+            elif u:
                 cur.unframed += bytes.fromhex(u.group(1))
             elif m:
                 adu = bytes.fromhex(m.group(2))
@@ -162,7 +182,7 @@ def run_reference(sensors, adus: list[bytes]):
 
 def same_publishes(got, want) -> bool:
     return len(got) == len(want) and all(
-        gk == wk and abs(gv - wv) <= TOLERANCE for (gk, gv), (wk, wv) in zip(got, want))
+        gk == wk and (abs(gv - wv) <= TOLERANCE or (math.isnan(gv) and math.isnan(wv))) for (gk, gv), (wk, wv) in zip(got, want))
 
 
 def compare_to_reference(run: Run, sensors, expected_adus: list[bytes], errors: list[str], label: str):
@@ -276,6 +296,8 @@ def test_datasets(exe, sensors, args, errors) -> int:
         before = len(errors)
         compare_to_reference(clean, sensors, adus, errors, name)
         compare_to_reference(noisy, sensors, adus, errors, name + " (with noise)")
+        if clean.incomplete:
+            errors.append("%s: incomplete messages %s" % (name, [b.hex(" ") for b in clean.incomplete]))
 
         summary = summarize(clean, sensors)
         check_expectations(summary, d.get("expect", {}), errors, name)
@@ -304,21 +326,29 @@ def test_datasets(exe, sensors, args, errors) -> int:
 
 def test_unit(exe, sensors, args, errors) -> int:
     cases = [c for c in unit_cases.CASES if not args.k or args.k in c["name"]]
-    runs = run_firmware(exe, sensors, [c["chunks"] for c in cases], [c.get("heartbeat_ms") for c in cases])
+    runs = run_firmware(exe, sensors, [c["chunks"] for c in cases], cases)
     for case, run in zip(cases, runs):
         before = len(errors)
         stream = b"".join(c for c in case["chunks"] if not isinstance(c, int))
         expected_adus = modbus_ref.split_adus(stream)
-        # The reference decodes every poll; with a heartbeat set, the case's
-        # own publish list is the whole check.
-        if case.get("heartbeat_ms") is None:
+        # The reference decodes every poll and reads the log; with a heartbeat
+        # or a log level set, the case's own expectations are the whole check.
+        if "heartbeat_ms" not in case and "log_level" not in case:
             compare_to_reference(run, sensors, expected_adus, errors, case["name"])
-        got = [p for _, pubs, _ in run.adus for p in pubs]
+        got = run.published
         if not same_publishes(got, case["publish"]):
             errors.append("%s:\n      published %s\n      expected  %s" % (case["name"], got, case["publish"]))
         if "unframed" in case and run.unframed != case["unframed"]:
             errors.append("%s:\n      unframed %s\n      expected %s"
                           % (case["name"], run.unframed.hex(" "), case["unframed"].hex(" ")))
+        if run.incomplete != case.get("incomplete", []):
+            errors.append("%s:\n      incomplete %s\n      expected   %s"
+                          % (case["name"], [b.hex(" ") for b in run.incomplete],
+                             [b.hex(" ") for b in case.get("incomplete", [])]))
+        for field, value in (("bus", run.bus), ("config", run.config),
+                             ("dumps", [dump for _, _, dump in run.adus])):
+            if field in case and value != case[field]:
+                errors.append("%s:\n      %s %s\n      expected %s" % (case["name"], field, value, case[field]))
         if "text" in case and run.texts != case["text"]:
             errors.append("%s:\n      text published %s\n      expected       %s" % (case["name"], run.texts, case["text"]))
         if "adus" in case and len(run.adus) != case["adus"]:
@@ -352,7 +382,8 @@ def test_hygiene(sensors, errors) -> int:
         if in_block and re.match(r"^\S", line):
             break
         m = re.match(r"^  #? ?([a-z0-9_]+):", line) if in_block else None
-        if m and m.group(1) not in ("time_id", "rx_pin", "baud_rate", "heartbeat", "id"):
+        if m and m.group(1) not in ("time_id", "rx_pin", "baud_rate", "heartbeat", "timeout", "id",
+                                    "bus_connected"):
             if m.group(1) not in keys:
                 errors.append("arotherm-modbus.yaml uses unknown sensor key %s" % m.group(1))
             else:

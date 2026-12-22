@@ -1,7 +1,18 @@
+# Vaillant aroTHERM Modbus reader. What every sensor means is in SENSORS.md:
+# https://github.com/thoutenbos/esphome-arotherm-modbus/blob/main/SENSORS.md
+#
+# The sensors come in three groups:
+#   1. Main      the ones for a dashboard
+#   2. Details   shown under "Diagnostic" on the device page
+#   3. Optional  switched off. Remove "# " from the lines of one to switch it on
+# The dashboard card uses groups 1 and 2, so leave those in place for it:
+# https://github.com/thoutenbos/arotherm-modbus-card
+
 esphome:
   name: arotherm-modbus
   friendly_name: aroTHERM Modbus
   comment: "Modbus reader for Vaillant aroTHERM heatpumps"
+  min_version: 2025.12.0
 
 esp32:
   board: esp32dev
@@ -12,6 +23,8 @@ external_components:
   - source:
       type: git
       url: https://github.com/thoutenbos/esphome-arotherm-modbus
+      # main is the newest version. Put a release here instead, such as
+      # v0.11.0, to update only when you choose to.
       ref: main
     components: [ arotherm_modbus ]
 
@@ -20,7 +33,8 @@ wifi:
   password: !secret wifi_password
 
 logger:
-  # level DEBUG will dump the raw messages
+  # DEBUG dumps the raw messages, VERBOSE adds each register's value to them.
+  # Neither is needed for the sensors.
   level: INFO
   tx_buffer_size: 4096
 
@@ -38,180 +52,318 @@ time:
 
 arotherm_modbus:
   time_id: ha_time
+  # GPIO21 is where the WeAct CAN485 board has its RS-485 receiver.
   rx_pin: 21
   # Values go out when they change, and unchanged ones are republished this
   # often. 0s publishes every poll (about every 1.2 s).
   heartbeat: 60s
+  # A sensor becomes unknown when its register has not been seen for this
+  # long. 0s keeps the last value for good.
+  timeout: 30s
+
+  # ========================================================================
+  # 1. Main sensors
+  # ========================================================================
+  # --- Power and heat ---
+  # Heat Pump COP and Status are made from other sensors, at the end of this file.
+  electric_power_consumption:
+    id: electric_power_consumption
+    name: "Electric Power Consumption"
+  heat_output:
+    id: heat_output
+    name: "Heat Output"
 
   # --- Temperatures ---
-  air_inlet_temp:
-    id: air_inlet_temp
-    name: "Air Inlet Temp"
-  outside_temp:
-    name: "Outside Temp"
   flow_temp:
     id: flow_temp
     name: "Flow Temp"
   return_temp:
     id: return_temp
     name: "Return Temp"
-  delta_t:
-    name: "Delta T"
   requested_flow_temp:
     name: "Requested Flow Temp"
-  flow_return_calibration:
-    name: "Flow-Return Calibration"
+  # The controller's own figure, which follows the weather slowly.
+  outside_temp:
+    name: "Outside Temp"
+  # What the outdoor unit breathes in right now.
+  air_inlet_temp:
+    id: air_inlet_temp
+    name: "Air Inlet Temp"
 
-  # --- Refrigerant circuit ---
-  compressor_inlet_temp:
-    name: "Compressor Inlet Temp"
-  compressor_outlet_temp:
-    name: "Compressor Outlet Temp"
-  eev_outlet_temp:
-    name: "EEV Outlet Temp"
-  condensor_outlet_temp:
-    name: "Condensor Outlet Temp"
-  condensor_inlet_temp:
-    name: "Condensor Inlet Temp"
-  condensing_temp:
-    name: "Condensing Temp"
-  evaporating_temp:
-    name: "Evaporating Temp"
-  high_pressure:
-    name: "High Pressure"
-  low_pressure:
-    name: "Low Pressure"
-  subcooling:
-    name: "Subcooling"
-  superheat:
-    name: "Superheat"
-  eev_position:
-    name: "EEV Position"
-  eev_position_status:
-    name: "EEV Position Status"
-  derated_temp_ceiling:
-    name: "Derated Temp Ceiling"
+  # --- Heating water ---
+  building_circuit_flow:
+    name: "Building Circuit Flow"
+  water_pressure:
+    name: "Water Pressure"
 
   # --- Compressor and fan ---
   compressor_speed:
     id: compressor_speed
     name: "Compressor Speed"
-  compressor_speed_target:
-    name: "Compressor Speed Target"
-  compressor_speed_command:
-    name: "Compressor Speed Command"
-  compressor_speed_min:
-    name: "Compressor Speed Min"
-  compressor_speed_max:
-    name: "Compressor Speed Max"
-  compressor_slew_limit:
-    name: "Compressor Slew Limit"
-  compressor_speed_stable_time:
-    name: "Compressor Speed Stable Time"
-  compressor_ramp_state:
-    name: "Compressor Ramp State"
   fan1_speed:
     name: "Fan1 Speed"
+  silent_mode_active:
+    name: "Silent Mode Active"
+
+  # --- Defrost ---
+  # On while the refrigerant circuit runs backwards.
+  defrost_active:
+    name: "Defrost Active"
+  # Counts seconds, so it changes on every poll. The filter lets one value in
+  # 30 s through, and always the change to unknown, which a plain throttle can
+  # swallow.
+  time_since_defrost:
+    name: "Time Since Defrost"
+    filters:
+      - throttle_with_priority: 30s
+
+  # ========================================================================
+  # 2. Details, under "Diagnostic" on the device page
+  # ========================================================================
+  # --- Connection and faults ---
+  # On while the outdoor unit answers, so off when either unit is without
+  # power or the bus between them is broken.
+  bus_connected:
+    name: "Bus Connected"
+    entity_category: diagnostic
+  # The F-code on the display, 9998 for F.9998. 65535 means none.
+  fault_code:
+    id: fault_code
+    name: "Fault Code"
+    entity_category: diagnostic
+  firmware_version:
+    name: "Firmware Version"
+    entity_category: diagnostic
+
+  # --- State ---
+  # What the controller asks for: 0 nothing, 1 heating, 2 hot water, 5 defrost.
+  demand_mode:
+    id: demand_mode
+    name: "Demand Mode"
+    entity_category: diagnostic
+  # What the outdoor unit is doing, in the same codes.
+  outdoor_mode:
+    id: outdoor_mode
+    name: "Outdoor Mode"
+    entity_category: diagnostic
+  demand_state:
+    id: demand_state
+    name: "Demand State"
+    entity_category: diagnostic
+  holdoff_countdown:
+    id: holdoff_countdown
+    name: "Hold-off Countdown"
+    entity_category: diagnostic
+
+  # --- Refrigerant circuit ---
+  compressor_inlet_temp:
+    name: "Compressor Inlet Temp"
+    entity_category: diagnostic
+  compressor_outlet_temp:
+    name: "Compressor Outlet Temp"
+    entity_category: diagnostic
+  condenser_outlet_temp:
+    name: "Condenser Outlet Temp"
+    entity_category: diagnostic
+  eev_outlet_temp:
+    name: "EEV Outlet Temp"
+    entity_category: diagnostic
+  condensing_temp:
+    name: "Condensing Temp"
+    entity_category: diagnostic
+  evaporating_temp:
+    name: "Evaporating Temp"
+    entity_category: diagnostic
+  high_pressure:
+    name: "High Pressure"
+    entity_category: diagnostic
+  low_pressure:
+    name: "Low Pressure"
+    entity_category: diagnostic
+  subcooling:
+    name: "Subcooling"
+    entity_category: diagnostic
+  superheat:
+    name: "Superheat"
+    entity_category: diagnostic
+  eev_position:
+    name: "EEV Position"
+    entity_category: diagnostic
+
+  # --- Targets and limits ---
+  compressor_speed_target:
+    name: "Compressor Speed Target"
+    entity_category: diagnostic
+  compressor_speed_min:
+    name: "Compressor Speed Min"
+    entity_category: diagnostic
+  compressor_speed_max:
+    name: "Compressor Speed Max"
+    entity_category: diagnostic
+  compressor_slew_limit:
+    name: "Compressor Slew Limit"
+    entity_category: diagnostic
   fan_speed_target:
     name: "Fan Speed Target"
-  fan_target_stable_time:
-    name: "Fan Target Stable Time"
-
-  # --- Water side ---
-  water_pressure:
-    name: "Water Pressure"
-  building_circuit_flow:
-    name: "Building Circuit Flow"
+    entity_category: diagnostic
   building_circuit_flow_target:
     name: "Building Circuit Flow Target"
+    entity_category: diagnostic
+
+  # --- Pump and mains ---
   building_pump_power:
     name: "Building Pump Power"
-  heat_output:
-    id: heat_output
-    name: "Heat Output"
-  hot_water_mode_active:
-    name: "Hot Water Mode Active"
-
-  # --- Electrical ---
-  electric_power_consumption:
-    id: electric_power_consumption
-    name: "Electric Power Consumption"
-  mains_voltage:
-    name: "Mains Voltage"
+    entity_category: diagnostic
+  # The only flow reading on an aroTHERM Split plus, where Building Circuit
+  # Flow stays 0 and Water Pressure and Requested Flow Temp stay unknown: you
+  # can remove those three there. On a unit with a VWZ AI this one is an exact
+  # copy of Building Circuit Flow, and you can remove it.
+  building_circuit_flow_split:
+    name: "Building Circuit Flow Split"
+    entity_category: diagnostic
   active_current:
     name: "Mains Current"
-  compressor_power:
-    name: "Compressor Power"
+    entity_category: diagnostic
 
-  # --- Demand and state ---
-  demand_mode:
-    name: "Demand Mode"
-  demand_state:
-    name: "Demand State"
-  outdoor_mode:
-    name: "Outdoor Mode"
-  run_phase:
-    name: "Run Phase"
-  demand_window:
-    name: "Demand Window"
-  lockout_duration:
-    name: "Lockout Duration"
-  holdoff_countdown:
-    name: "Hold-off Countdown"
-  # Internal flags, rarely useful on a dashboard - uncomment if you need them.
+  # --- Defrost ---
+  # On for the whole defrost, preparation and recovery included.
+  defrost_sequence:
+    id: defrost_sequence
+    name: "Defrost Sequence"
+    entity_category: diagnostic
+  # The condensate tray heater. On in a defrost at an air inlet of 0 °C or
+  # below, off 300 s after it.
+  tray_heater_active:
+    name: "Tray Heater Active"
+    entity_category: diagnostic
+  defrost_capacity_loss:
+    name: "Defrost Capacity Loss"
+    entity_category: diagnostic
+  defrost_reference_heat_output:
+    name: "Defrost Reference Heat Output"
+    entity_category: diagnostic
+  # The two defrost triggers: Defrost Capacity Loss at or above the first for
+  # 60 s, or air inlet minus evaporating temperature at or above the second
+  # for 300 s. Both read 0 while the coil is above freezing.
+  defrost_capacity_loss_threshold:
+    name: "Defrost Capacity Loss Threshold"
+    entity_category: diagnostic
+  defrost_temp_difference_threshold:
+    name: "Defrost Temp Difference Threshold"
+    entity_category: diagnostic
+
+  # ========================================================================
+  # 3. Optional sensors, switched off
+  # To switch one on, remove "# " from its lines. Lines with ## explain it.
+  # BETA means that what the register holds is likely, not certain.
+  # ========================================================================
+  # --- Electrical ---
+  ## The compressor drive alone, without the fan and standby load.
+  # compressor_power:
+  #   name: "Compressor Power"
+  ## The inverter's output to the motor. Not checked with a meter.
+  # compressor_motor_voltage:
+  #   name: "Compressor Motor Voltage"
+  # compressor_motor_current:
+  #   name: "Compressor Motor Current"
+  ## 0 from 8 minutes after a stop, when the drive sleeps.
+  # mains_voltage:
+  #   name: "Mains Voltage"
+  ## Both also read 0 while the drive sleeps, and at or below freezing.
+  # drive_power_stage_temp:
+  #   name: "Drive Power Stage Temp"
+  # drive_ambient_temp:
+  #   name: "Drive Ambient Temp"
+
+  # --- Mostly covered by other sensors ---
+  ## Flow minus return before the unit's own calibration. Changes on almost every
+  ## poll.
+  # delta_t:
+  #   name: "Delta T"
+  ## The pump's own estimate of the flow. Not on a Split plus.
+  # pump_flow_estimate:
+  #   name: "Pump Flow Estimate"
+  # hot_water_mode_active:
+  #   name: "Hot Water Mode Active"
+
+  # --- Control internals ---
+  # compressor_speed_command:
+  #   name: "Compressor Speed Command"
+  # compressor_ramp_state:
+  #   name: "Compressor Ramp State"
+  # compressor_speed_stable_time:
+  #   name: "Compressor Speed Stable Time"
+  #   filters:
+  #     - throttle_with_priority: 30s
+  # fan_target_stable_time:
+  #   name: "Fan Target Stable Time"
+  #   filters:
+  #     - throttle_with_priority: 30s
+  # eev_position_status:
+  #   name: "EEV Position Status"
+  # eev_min_position:
+  #   name: "EEV Min Position"
+  # subcooling_target:
+  #   name: "Subcooling Target"
+  # derated_temp_ceiling:
+  #   name: "Derated Temp Ceiling"
+  # demand_window:
+  #   name: "Demand Window"
+  # run_phase:
+  #   name: "Run Phase"
   # episode_active:
   #   name: "Episode Active"
   # lockout_flag:
   #   name: "Lockout Flag"
-  # reinitialise_flag:
-  #   name: "Re-initialise Flag"
+  # lockout_duration:
+  #   name: "Lockout Duration"
+  ## The silent mode setting, in percent of compressor speed.
+  # silent_mode_reduction:
+  #   name: "Silent Mode Reduction"
 
-  # --- Faults and settings ---
-  fault_code:
-    name: "Fault Code"
-  silent_mode_active:
-    name: "Silent Mode Active"
-  # The step of an installer test program; 0 outside one.
+  # --- Frost model ---
+  # defrost_reference_attempt:
+  #   name: "Defrost Reference Attempt"
+  ## Above 0 while the unit is keeping track of frost.
+  # frost_model_capacity_term:
+  #   name: "Frost Model Capacity Term"
+  ## Which trigger started a defrost: 1 capacity loss, 4 temperature difference.
+  ## Most defrosts pass without it being seen.
+  # defrost_trigger:
+  #   name: "BETA Defrost Trigger"
+  ## 0 means no limit is set, not a limit of 0 °C.
+  # evaporating_temp_lower_limit:
+  #   name: "BETA Evaporating Temp Lower Limit"
+
+  # --- Service ---
+  ## Leave this off if you share your screen or your history.
+  # serial_number:
+  #   name: "Serial Number"
+  ## Only on units with a refrigerant circuit indoors, such as the Split plus.
+  # condenser_inlet_temp:
+  #   name: "Condenser Inlet Temp"
+  # flow_return_calibration:
+  #   name: "Flow-Return Calibration"
+  ## The step of an installer test program, 0 outside one.
   # test_program:
   #   name: "Test Program"
+  # test_step_complete:
+  #   name: "BETA Test Step Complete"
+  # reinitialise_flag:
+  #   name: "Re-initialise Flag"
+  ## An abnormal S-code, 314 for S.314. 65535 means none.
+  # status_code:
+  #   name: "BETA Status Code"
 
-  # --- Defrost ---
-  defrost_sequence:
-    name: "Defrost Sequence"
-  defrost_active:
-    name: "Defrost Active"
-  defrost_capacity_loss:
-    name: "Defrost Capacity Loss"
-  defrost_reference_heat_output:
-    name: "Defrost Reference Heat Output"
-  defrost_reference_attempt:
-    name: "Defrost Reference Attempt"
-  time_since_defrost:
-    name: "Time Since Defrost"
-
-  # --- Identity ---
-  serial_number:
-    name: "Serial Number"
-  firmware_version:
-    name: "Firmware Version"
-
-  # aroTHERM Split plus (outdoor VWL 75/8.2 + indoor VWL 77/8.2 IS): the
-  # indoor unit owns the water circuit, so remove water_pressure,
-  # building_circuit_flow, run_phase and requested_flow_temp above (they
-  # carry no data there) and use this instead. On a VWZ AI it reads the same
-  # as building_circuit_flow.
-  # building_circuit_flow_split:
-  #   name: "Building Circuit Flow"
-
-# --- Calculated values -------------------
+# --- Calculated values ---------------------------------------------------
 sensor:
-  # Heat Output (W) over electric power (W). Unknown (NaN), not zero and
-  # not the last value, while the compressor is stopped: a COP has no value
-  # when nothing runs, and zeroes or a stale reading held through the off
-  # time would skew every average and long-term statistic. The first two
-  # minutes of each run are skipped too: Heat Output is worked out from the
-  # water temperatures, so it reads 0 at a start and lags for a minute or so
-  # while the water warms, giving a COP of 0 rising through 1 to 3.
+  # Unknown (NaN), not zero and not the last value, while the compressor is
+  # stopped. The first two minutes of each run are skipped too: Heat Output
+  # is worked out from the water temperatures, so it reads 0 at a start and
+  # lags for a minute or so while the water warms, giving a COP of 0 rising
+  # through 1 to 3. Defrosts are left out as well: Heat Output stays positive
+  # while the unit takes heat out of the house, which made the COP read 7 to
+  # 9 in the middle of one.
   - platform: template
     name: "Heat Pump COP"
     id: heat_pump_cop
@@ -230,41 +382,79 @@ sensor:
       }
       if (running_since == 0)
         running_since = millis();
-      if (millis() - running_since < 120000)
+      if (millis() - running_since < 120000 || id(defrost_sequence).state)
         return NAN;
       if (std::isnan(heat_w) || std::isnan(electric_w) || electric_w < 50.0f || heat_w <= 0.0f)
         return NAN;
       return heat_w / electric_w;
 
-  # Second-law efficiency: how much of the thermodynamic ceiling the machine
-  # reaches. Carnot COP is the best any heat pump could do between the same
-  # two temperatures, T_hot / (T_hot - T_cold) in kelvin, so this ratio takes
-  # the weather and the flow temperature out and leaves the machine's own
-  # quality. Real air-source units sit around 30-50%.
-  #
-  # T_hot is the mean of flow and return, the sink temperature the condenser
-  # works against; T_cold is the air inlet, what the evaporator actually sees
-  # (outside_temp is a damped controller value). It chains off Heat Pump COP,
-  # so it is unknown whenever that is.
+  ## Optional: Heat Pump COP as a share of the best any heat pump could do
+  ## between the same two temperatures. That takes the weather and the flow
+  ## temperature out of the figure and leaves the machine itself; real
+  ## air-source units sit around 30-50%.
+  # - platform: template
+  #   name: "Carnot Efficiency"
+  #   id: carnot_efficiency
+  #   unit_of_measurement: "%"
+  #   accuracy_decimals: 1
+  #   state_class: measurement
+  #   icon: "mdi:gauge-full"
+  #   update_interval: 10s
+  #   lambda: |-
+  #     float cop = id(heat_pump_cop).state;
+  #     float t_flow = id(flow_temp).state;
+  #     float t_ret = id(return_temp).state;
+  #     float t_air = id(air_inlet_temp).state;
+  #     if (std::isnan(cop) || std::isnan(t_flow) || std::isnan(t_ret) ||
+  #         std::isnan(t_air))
+  #       return NAN;
+  #     if (cop <= 0.0f)
+  #       return NAN;
+  #     float t_hot = (t_flow + t_ret) * 0.5f + 273.15f;
+  #     float lift = t_hot - (t_air + 273.15f);
+  #     if (lift < 1.0f)
+  #       return NAN;
+  #     return 100.0f * cop / (t_hot / lift);
+
+text_sensor:
+  # What the unit is doing, in one word. Made from registers that every unit
+  # seen so far has. The order matters: the first line that fits wins.
   - platform: template
-    name: "Carnot Efficiency"
-    id: carnot_efficiency
-    unit_of_measurement: "%"
-    accuracy_decimals: 1
-    state_class: measurement
-    icon: "mdi:gauge-full"
-    update_interval: 10s
+    name: "Status"
+    id: status_text
+    icon: "mdi:heat-pump"
+    update_interval: 5s
     lambda: |-
-      float cop = id(heat_pump_cop).state;
-      float t_flow = id(flow_temp).state;
-      float t_ret = id(return_temp).state;
-      float t_air = id(air_inlet_temp).state;
-      if (std::isnan(cop) || std::isnan(t_flow) || std::isnan(t_ret) || std::isnan(t_air))
-        return NAN;
-      if (cop <= 0.0f)
-        return NAN;
-      float t_hot = (t_flow + t_ret) * 0.5f + 273.15f;
-      float lift = t_hot - (t_air + 273.15f);
-      if (lift < 1.0f)
-        return NAN;
-      return 100.0f * cop / (t_hot / lift);
+      float state = id(demand_state).state;
+      float mode = id(outdoor_mode).state;
+      float demand = id(demand_mode).state;
+      float fault = id(fault_code).state;
+      if (std::isnan(state) || std::isnan(mode) || std::isnan(demand) || std::isnan(fault))
+        return {"No data"};
+      if (fault != 65535.0f)
+        return {"Fault"};
+      // The installer menu's test programs.
+      if (mode == 4.0f || demand == 4.0f)
+        return {"Test"};
+      if (mode == 5.0f || state >= 5.0f)
+        return {"Defrosting"};
+      // The state drops to 0 for one poll after a defrost, hence the speed.
+      if (state == 3.0f || id(compressor_speed).state > 0.0f) {
+        if (mode == 1.0f)
+          return {"Heating"};
+        if (mode == 2.0f)
+          return {"Hot water"};
+        return {"Running"};
+      }
+      // Heat is wanted, but the compressor has to stay off for 3 minutes
+      // after a stop.
+      bool wanted = demand >= 1.0f && demand <= 3.0f;
+      if (wanted && id(holdoff_countdown).state > 0.0f)
+        return {"Waiting"};
+      // Pump and fan run for a minute before the compressor starts ...
+      if (state == 1.0f || (wanted && state == 0.0f))
+        return {"Starting"};
+      // ... and the fan for 1 to 10 minutes after it stops.
+      if (state == 4.0f)
+        return {"Stopping"};
+      return {"Off"};
