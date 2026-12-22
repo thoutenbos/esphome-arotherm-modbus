@@ -36,13 +36,6 @@
    "min": 78.0,
    "max": 78.0
   },
-  "episode_active": {
-   "published": 3,
-   "first": 1.0,
-   "last": 1.0,
-   "min": 1.0,
-   "max": 1.0
-  },
   "outside_temp": {
    "published": 3,
    "first": 11.625,
@@ -57,26 +50,12 @@
    "min": 1201.0,
    "max": 1206.0
   },
-  "hot_water_mode_active": {
-   "published": 3,
-   "first": 0.0,
-   "last": 0.0,
-   "min": 0.0,
-   "max": 0.0
-  },
   "heat_output": {
    "published": 3,
    "first": 8450.0,
    "last": 8429.0,
    "min": 8415.0,
    "max": 8450.0
-  },
-  "reinitialise_flag": {
-   "published": 3,
-   "first": 0.0,
-   "last": 0.0,
-   "min": 0.0,
-   "max": 0.0
   },
   "requested_flow_temp": {
    "published": 3,
@@ -85,19 +64,19 @@
    "min": 29.0,
    "max": 29.0
   },
+  "silent_mode_reduction": {
+   "published": 3,
+   "first": 30.0,
+   "last": 30.0,
+   "min": 30.0,
+   "max": 30.0
+  },
   "flow_return_calibration": {
    "published": 3,
    "first": -0.25,
    "last": -0.25,
    "min": -0.25,
    "max": -0.25
-  },
-  "silent_mode_active": {
-   "published": 3,
-   "first": 0.0,
-   "last": 0.0,
-   "min": 0.0,
-   "max": 0.0
   },
   "outdoor_mode": {
    "published": 3,
@@ -134,13 +113,6 @@
    "min": 0.0,
    "max": 0.0
   },
-  "defrost_sequence": {
-   "published": 3,
-   "first": 0.0,
-   "last": 0.0,
-   "min": 0.0,
-   "max": 0.0
-  },
   "compressor_inlet_temp": {
    "published": 3,
    "first": 2.875,
@@ -162,7 +134,7 @@
    "min": 8.875,
    "max": 8.875
   },
-  "condensor_outlet_temp": {
+  "condenser_outlet_temp": {
    "published": 3,
    "first": 23.375,
    "last": 23.375,
@@ -260,7 +232,35 @@
    "min": 6.0,
    "max": 6.0
   },
+  "compressor_motor_voltage": {
+   "published": 3,
+   "first": 169.0,
+   "last": 171.0,
+   "min": 168.0,
+   "max": 171.0
+  },
+  "compressor_motor_current": {
+   "published": 3,
+   "first": 4.4,
+   "last": 4.4,
+   "min": 4.4,
+   "max": 4.4
+  },
+  "pump_flow_estimate": {
+   "published": 3,
+   "first": 1250.0,
+   "last": 1249.0,
+   "min": 1228.0,
+   "max": 1250.0
+  },
   "fault_code": {
+   "published": 3,
+   "first": 65535.0,
+   "last": 65535.0,
+   "min": 65535.0,
+   "max": 65535.0
+  },
+  "status_code": {
    "published": 3,
    "first": 65535.0,
    "last": 65535.0,
@@ -287,13 +287,6 @@
    "last": 231.0,
    "min": 231.0,
    "max": 232.0
-  },
-  "lockout_flag": {
-   "published": 3,
-   "first": 0.0,
-   "last": 0.0,
-   "min": 0.0,
-   "max": 0.0
   },
   "compressor_speed_target": {
    "published": 3,
@@ -323,6 +316,13 @@
    "min": 2.875,
    "max": 2.875
   },
+  "subcooling_target": {
+   "published": 3,
+   "first": 8.125,
+   "last": 8.125,
+   "min": 8.125,
+   "max": 8.125
+  },
   "subcooling": {
    "published": 3,
    "first": 6.875,
@@ -344,13 +344,6 @@
    "min": 40.6,
    "max": 40.8
   },
-  "defrost_active": {
-   "published": 3,
-   "first": 0.0,
-   "last": 0.0,
-   "min": 0.0,
-   "max": 0.0
-  },
   "derated_temp_ceiling": {
    "published": 3,
    "first": 80.0,
@@ -364,6 +357,13 @@
    "last": 0.2,
    "min": 0.2,
    "max": 0.2
+  },
+  "eev_min_position": {
+   "published": 3,
+   "first": 55.0,
+   "last": 55.0,
+   "min": 55.0,
+   "max": 55.0
   },
   "demand_state": {
    "published": 3,
@@ -400,7 +400,56 @@
    "min": 0.0,
    "max": 0.0
   },
+  "defrost_capacity_loss_threshold": {
+   "published": 3,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "frost_model_capacity_term": {
+   "published": 3,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
   "time_since_defrost": {
+   "published": 3,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "drive_power_stage_temp": {
+   "published": 3,
+   "first": 21.875,
+   "last": 21.875,
+   "min": 21.875,
+   "max": 21.875
+  },
+  "drive_ambient_temp": {
+   "published": 3,
+   "first": 15.25,
+   "last": 15.25,
+   "min": 15.25,
+   "max": 15.25
+  },
+  "defrost_temp_difference_threshold": {
+   "published": 3,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "evaporating_temp_lower_limit": {
+   "published": 3,
+   "first": -30.0,
+   "last": -30.0,
+   "min": -30.0,
+   "max": -30.0
+  },
+  "defrost_trigger": {
    "published": 3,
    "first": 0.0,
    "last": 0.0,
@@ -434,9 +483,72 @@
    "last": 480.0,
    "min": 480.0,
    "max": 480.0
+  },
+  "episode_active": {
+   "published": 1,
+   "first": 1.0,
+   "last": 1.0,
+   "min": 1.0,
+   "max": 1.0
+  },
+  "hot_water_mode_active": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "reinitialise_flag": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "silent_mode_active": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "test_step_complete": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "defrost_sequence": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "lockout_flag": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "tray_heater_active": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
+  },
+  "defrost_active": {
+   "published": 1,
+   "first": 0.0,
+   "last": 0.0,
+   "min": 0.0,
+   "max": 0.0
   }
  },
  "never_published": [
-  "condensor_inlet_temp"
+  "condenser_inlet_temp"
  ]
 }

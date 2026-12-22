@@ -33,3 +33,19 @@ jobs:
       - run: pip install esphome
       - name: Validate the example configuration
         run: python3 tests/esphome_config.py
+
+  firmware:
+    name: firmware build (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [arduino, esp-idf, esp32-s3, minimal]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install esphome
+      - name: Compile real firmware
+        run: python3 tests/firmware_build.py ${{ matrix.variant }}

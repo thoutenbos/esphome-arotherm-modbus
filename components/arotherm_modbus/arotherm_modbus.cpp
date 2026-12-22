@@ -1,6 +1,10 @@
 #include "arotherm_modbus.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/version.h"
+#ifdef USE_LOGGER
+#include "esphome/components/logger/logger.h"
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -39,12 +43,12 @@ void IRAM_ATTR AroThermModbus::uart_isr_(void *arg) {
     uint8_t b;
     int rd_len = 1;
     uart_hal_read_rxfifo(&hal, &b, &rd_len);
-    self->push_rx_byte_(b, esp_timer_get_time());
+    self->push_rx_byte_(b, (uint32_t) esp_timer_get_time());
   }
   uart_ll_clr_intsts_mask(hw, uart_ll_get_intsts_mask(hw));
 }
 
-void IRAM_ATTR AroThermModbus::push_rx_byte_(uint8_t b, int64_t ts_us) {
+void IRAM_ATTR AroThermModbus::push_rx_byte_(uint8_t b, uint32_t ts_us) {
   const uint32_t head = this->rx_head_.load(std::memory_order_relaxed);
   const uint32_t next = (head + 1) & (RX_RING_SIZE - 1);
   if (next == this->rx_tail_.load(std::memory_order_acquire)) {
@@ -91,7 +95,22 @@ std::string AroThermModbus::find_ascii_(const uint8_t *data, size_t len) {
   return out;
 }
 
+bool AroThermModbus::log_wanted_(int level) {
+  if (level > ESPHOME_LOG_LEVEL)
+    return false;  // compiled out
+#ifdef USE_LOGGER
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 11, 0)
+  return logger::global_logger != nullptr && level <= (int) logger::global_logger->get_log_level(TAG);
+#else
+  return true;  // no way to ask for the level a tag is set to at run time
+#endif
+#else
+  return false;
+#endif
+}
+
 std::string AroThermModbus::timestamp_() {
+#ifdef USE_TIME
   if (this->time_ == nullptr)
     return "??";
   auto t = this->time_->now();
@@ -101,6 +120,9 @@ std::string AroThermModbus::timestamp_() {
   snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d", t.year, t.month, t.day_of_month, t.hour, t.minute,
             t.second);
   return buf;
+#else
+  return "??";
+#endif
 }
 
 void AroThermModbus::setup() {
@@ -128,7 +150,7 @@ void AroThermModbus::setup_uart_() {
   cfg.parity = UART_PARITY_DISABLE;
   cfg.stop_bits = UART_STOP_BITS_1;
   cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
-  cfg.source_clk = UART_SCLK_APB;
+  cfg.source_clk = UART_SCLK_DEFAULT;
   esp_err_t err = uart_param_config(MODBUS_UART_NUM, &cfg);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "uart_param_config failed (%d)", (int) err);
@@ -162,11 +184,30 @@ void AroThermModbus::setup_uart_() {
     this->mark_failed();
     return;
   }
-
-  ESP_LOGCONFIG(TAG, "Raw hardware UART reception active on UART%d, rx=GPIO%d, %u baud", (int) MODBUS_UART_NUM,
-                this->rx_pin_, this->baud_rate_);
 }
 #endif  // USE_ESP32
+
+void AroThermModbus::dump_config() {
+  ESP_LOGCONFIG(TAG, "aroTHERM Modbus:");
+#ifdef USE_ESP32
+  ESP_LOGCONFIG(TAG, "  Receiving on UART%d, GPIO%d, %u baud", (int) MODBUS_UART_NUM, this->rx_pin_,
+                (unsigned) this->baud_rate_);
+#endif
+  if (this->heartbeat_us_ == 0) {
+    ESP_LOGCONFIG(TAG, "  Heartbeat: every poll is published");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Heartbeat: %u s", (unsigned) (this->heartbeat_us_ / 1000000));
+  }
+  if (this->timeout_us_ == 0) {
+    ESP_LOGCONFIG(TAG, "  Timeout: none, the last value is kept");
+  } else {
+    ESP_LOGCONFIG(TAG, "  Timeout: %u s", (unsigned) (this->timeout_us_ / 1000000));
+  }
+  ESP_LOGCONFIG(TAG, "  Sensors: %u numeric, %u binary, %u text", (unsigned) this->sensors_.size(),
+                (unsigned) this->binary_sensors_.size(), (unsigned) this->text_sensors_.size());
+  if (this->is_failed())
+    ESP_LOGE(TAG, "  Setup failed: nothing is received");
+}
 
 bool AroThermModbus::pop_byte_(uint8_t *out_byte, uint32_t *out_us) {
 #ifdef USE_ESP32
@@ -175,7 +216,7 @@ bool AroThermModbus::pop_byte_(uint8_t *out_byte, uint32_t *out_us) {
   if (tail == head)
     return false;
   *out_byte = this->rx_ring_[tail].byte;
-  *out_us = (uint32_t) this->rx_ring_[tail].ts_us;
+  *out_us = this->rx_ring_[tail].ts_us;
   this->rx_tail_.store((tail + 1) & (RX_RING_SIZE - 1), std::memory_order_release);
   return true;
 #else
@@ -212,7 +253,7 @@ void AroThermModbus::loop() {
     ESP_LOGW(TAG, "receive ring buffer overflow: %u byte(s) dropped since boot - this capture is no "
                   "longer reliable from that point; the ring may need to be larger, or loop() is being "
                   "starved by something else",
-             ovf);
+             (unsigned) ovf);
     this->rx_overflow_last_reported_ = ovf;
   }
 #endif
@@ -224,7 +265,7 @@ void AroThermModbus::loop() {
     this->rx_pressure_events_++;
     ESP_LOGW(TAG, "receive backlog %d bytes (peak %d, %u times) - messages may be at "
                   "risk of loss; treat traces from this run with suspicion",
-             waiting, this->rx_peak_, this->rx_pressure_events_);
+             waiting, this->rx_peak_, (unsigned) this->rx_pressure_events_);
   }
 
   bool got_byte = false;
@@ -235,24 +276,74 @@ void AroThermModbus::loop() {
     this->process_byte_(byte, now);
   }
 
-  if (!got_byte && !this->adu_.empty() && this->now_us_() - this->last_byte_us_ > STUCK_ADU_TIMEOUT_US) {
-    // A lone 0x00 between messages is the line settling as the bus turns
-    // around - several per poll on some adapters, carrying nothing. Only
-    // VERBOSE shows it; anything longer is a real fragment and stays a warning.
-    if (this->adu_.size() == 1 && this->adu_[0] == 0x00) {
-      ESP_LOGV(TAG, "[%s] lone 0x00 discarded after %ums idle", this->timestamp_().c_str(),
-               (unsigned) (STUCK_ADU_TIMEOUT_US / 1000));
-    } else {
-      ESP_LOGW(TAG, "[%s] incomplete message discarded after %ums idle: [%s]", this->timestamp_().c_str(),
-               (unsigned) (STUCK_ADU_TIMEOUT_US / 1000), to_hex_(this->adu_.data(), this->adu_.size()).c_str());
-    }
-    this->adu_.clear();
-  }
-  // Nothing arriving and nothing pending: report what was discarded now, so
-  // its timestamp is the moment it happened and not that of the next message.
-  if (!got_byte && this->adu_.empty() && !this->unframed_.empty() &&
-      this->now_us_() - this->last_byte_us_ > STUCK_ADU_TIMEOUT_US)
+  this->check_timeouts_(this->now_us_(), !got_byte);
+}
+
+void AroThermModbus::check_timeouts_(uint32_t now_us, bool idle) {
+  if (idle && now_us - this->last_byte_us_ > STUCK_ADU_TIMEOUT_US) {
+    while (!this->adu_.empty())
+      this->discard_stalled_adu_();
+    // Report what was discarded now, so its timestamp is the moment it
+    // happened and not that of the next message.
     this->flush_unframed_();
+  }
+  if (now_us - this->last_stale_check_us_ >= STALE_CHECK_INTERVAL_US) {
+    this->last_stale_check_us_ = now_us;
+    this->expire_stale_(now_us);
+  }
+}
+
+void AroThermModbus::discard_stalled_adu_() {
+  size_t drop = 1;
+  while (drop < this->adu_.size() && !holds_whole_adu_(this->adu_.data() + drop, this->adu_.size() - drop))
+    drop++;
+  // A lone 0x00 between messages is the line settling as the bus turns
+  // around - several per poll on some adapters, carrying nothing. Only
+  // VERBOSE shows it; anything longer is a real fragment and stays a warning.
+  if (this->adu_.size() == 1 && this->adu_[0] == 0x00) {
+    ESP_LOGV(TAG, "[%s] lone 0x00 discarded after %ums idle", this->timestamp_().c_str(),
+             (unsigned) (STUCK_ADU_TIMEOUT_US / 1000));
+  } else {
+    ESP_LOGW(TAG, "[%s] incomplete message discarded after %ums idle: [%s]", this->timestamp_().c_str(),
+             (unsigned) (STUCK_ADU_TIMEOUT_US / 1000), to_hex_(this->adu_.data(), drop).c_str());
+  }
+  this->drop_front_(drop);
+  this->try_complete_adus_();
+}
+
+void AroThermModbus::expire_stale_(uint32_t now_us) {
+  if (this->timeout_us_ == 0)
+    return;
+  for (auto &rs : this->sensors_) {
+    if (rs.published && now_us - rs.last_seen_us > this->timeout_us_)
+      publish_unknown_(rs);
+  }
+  for (auto &rb : this->binary_sensors_) {
+    if (rb.published && now_us - rb.last_seen_us > this->timeout_us_)
+      publish_unknown_(rb);
+  }
+  for (auto &ts : this->text_sensors_) {
+    // The serial number and firmware version stay true with the bus down.
+    if (ts.kind != TextKind::COMPRESSOR_RAMP_STATE)
+      continue;
+    if (ts.published && now_us - ts.last_seen_us > this->timeout_us_) {
+      ts.published = false;
+      ts.sensor->publish_state("unknown");  // Home Assistant's own word for it
+    }
+  }
+  // Also reached without ever having had an answer, a timeout after boot.
+  if ((this->bus_connected_ || !this->bus_connected_published_) &&
+      now_us - this->last_answer_us_ > this->timeout_us_)
+    this->publish_bus_connected_(false);
+}
+
+void AroThermModbus::publish_bus_connected_(bool connected) {
+  if (this->bus_connected_published_ && this->bus_connected_ == connected)
+    return;
+  this->bus_connected_published_ = true;
+  this->bus_connected_ = connected;
+  if (this->bus_connected_sensor_ != nullptr)
+    this->bus_connected_sensor_->publish_state(connected);
 }
 
 void AroThermModbus::process_byte_(uint8_t byte, uint32_t now_us) {
@@ -263,34 +354,43 @@ void AroThermModbus::process_byte_(uint8_t byte, uint32_t now_us) {
   this->try_complete_adus_();
 }
 
-bool AroThermModbus::looks_like_adu_start_(const std::vector<uint8_t> &adu) {
-  if (adu.size() < ADU_ADDRESS_LEN + ADU_FUNCTION_LEN)
+bool AroThermModbus::looks_like_adu_start_(const uint8_t *data, size_t len) {
+  if (len < ADU_ADDRESS_LEN + ADU_FUNCTION_LEN)
     return false;
-  if (adu[0] != SLAVE_ADDRESS)
+  if (data[0] != SLAVE_ADDRESS)
     return false;
-  return adu[1] == FUNCTION_READ_HOLDING_REGISTERS || adu[1] == FUNCTION_WRITE_MULTIPLE_REGISTERS;
+  return data[1] == FUNCTION_READ_HOLDING_REGISTERS || data[1] == FUNCTION_WRITE_MULTIPLE_REGISTERS;
 }
 
-size_t AroThermModbus::expected_adu_length_(const std::vector<uint8_t> &adu) {
-  if (adu.size() < FIXED_ADU_LEN)
+size_t AroThermModbus::expected_adu_length_(const uint8_t *data, size_t len) {
+  if (len < FIXED_ADU_LEN)
     return 0;
-  if (modbus_crc_valid_(adu.data(), FIXED_ADU_LEN))
+  if (modbus_crc_valid_(data, FIXED_ADU_LEN))
     return FIXED_ADU_LEN;
-  const bool is_read = adu[1] == FUNCTION_READ_HOLDING_REGISTERS;
+  const bool is_read = data[1] == FUNCTION_READ_HOLDING_REGISTERS;
   const size_t byte_count_offset = is_read ? READ_RESPONSE_BYTE_COUNT_OFFSET : WRITE_REQUEST_BYTE_COUNT_OFFSET;
   const size_t header_len = is_read ? READ_RESPONSE_HEADER_LEN : WRITE_REQUEST_HEADER_LEN;
-  return header_len + adu[byte_count_offset] + ADU_CRC_LEN;
+  return header_len + data[byte_count_offset] + ADU_CRC_LEN;
+}
+
+bool AroThermModbus::holds_whole_adu_(const uint8_t *data, size_t len) {
+  if (!looks_like_adu_start_(data, len))
+    return false;
+  const size_t want = expected_adu_length_(data, len);
+  return want != 0 && want <= MAX_ADU_LEN && want <= len && modbus_crc_valid_(data, want);
 }
 
 void AroThermModbus::try_complete_adus_() {
   while (true) {
     if (this->adu_.size() < ADU_ADDRESS_LEN + ADU_FUNCTION_LEN)
       return;  // wait for address + function
-    if (!looks_like_adu_start_(this->adu_)) {
+    if (!looks_like_adu_start_(this->adu_.data(), this->adu_.size())) {
       this->discard_front_byte_();
       continue;
     }
-    const size_t want = expected_adu_length_(this->adu_);
+    if (this->adu_expected_len_ == 0)
+      this->adu_expected_len_ = expected_adu_length_(this->adu_.data(), this->adu_.size());
+    const size_t want = this->adu_expected_len_;
     if (want == 0)
       return;
     if (want > MAX_ADU_LEN) {
@@ -301,8 +401,8 @@ void AroThermModbus::try_complete_adus_() {
       return;
     if (modbus_crc_valid_(this->adu_.data(), want)) {
       this->flush_unframed_();
-      this->log_and_decode_(want);
-      this->adu_.erase(this->adu_.begin(), this->adu_.begin() + want);
+      this->handle_adu_(this->adu_.data(), want);
+      this->drop_front_(want);
       this->prev_adu_end_us_ = this->last_byte_us_;
       this->have_prev_adu_ = true;
       continue;
@@ -311,9 +411,14 @@ void AroThermModbus::try_complete_adus_() {
   }
 }
 
+void AroThermModbus::drop_front_(size_t count) {
+  this->adu_.erase(this->adu_.begin(), this->adu_.begin() + count);
+  this->adu_expected_len_ = 0;
+}
+
 void AroThermModbus::discard_front_byte_() {
   this->unframed_.push_back(this->adu_.front());
-  this->adu_.erase(this->adu_.begin());
+  this->drop_front_(1);
   if (this->unframed_.size() >= UNFRAMED_FLUSH_LEN)
     this->flush_unframed_();
 }
@@ -321,66 +426,46 @@ void AroThermModbus::discard_front_byte_() {
 void AroThermModbus::flush_unframed_() {
   if (this->unframed_.empty())
     return;
-  ESP_LOGD(TAG, "[%s] UNFRAMED bytes=%u [%s]", this->timestamp_().c_str(), (unsigned) this->unframed_.size(),
-           to_hex_(this->unframed_.data(), this->unframed_.size()).c_str());
+  if (log_wanted_(ESPHOME_LOG_LEVEL_DEBUG)) {
+    ESP_LOGD(TAG, "[%s] UNFRAMED bytes=%u [%s]", this->timestamp_().c_str(), (unsigned) this->unframed_.size(),
+             to_hex_(this->unframed_.data(), this->unframed_.size()).c_str());
+  }
   this->unframed_.clear();
 }
 
-void AroThermModbus::log_and_decode_(size_t len) {
+void AroThermModbus::handle_adu_(const uint8_t *data, size_t len) {
   this->seq_++;
-  const uint8_t *data = this->adu_.data();
-  this->decode_message_(data, len);
-  std::string regs = this->format_registers_(data, len);
+  RegisterBlock block;
+  const bool has_block = this->parse_adu_(data, len, &block);
+  if (has_block)
+    this->publish_block_(block);
+  if (log_wanted_(ESPHOME_LOG_LEVEL_DEBUG))
+    this->log_adu_(data, len, has_block ? &block : nullptr);
+}
 
-  std::string ts = this->timestamp_();
+void AroThermModbus::log_adu_(const uint8_t *data, size_t len, const RegisterBlock *block) {
   std::string gap = this->have_prev_adu_
                          ? std::to_string(this->adu_start_us_ - this->prev_adu_end_us_) + "us"
                          : "n/a (first message seen)";
-  std::string hex = to_hex_(data, len);
   std::string ascii = find_ascii_(data, len);
   std::string ascii_suffix = ascii.empty() ? "" : " ascii=[" + ascii + "]";
-  std::string regs_suffix = regs.empty() ? "" : " regs=[" + regs + "]";
-  ESP_LOGD(TAG, "[%s] #%u gap=%s len=%u [%s]%s%s", ts.c_str(), this->seq_, gap.c_str(), (unsigned) len, hex.c_str(),
-            ascii_suffix.c_str(), regs_suffix.c_str());
+  // The registers spelled out take up twice as much as the message itself, so
+  // they are only added at VERBOSE - and only when it is certain which
+  // registers they are.
+  std::string regs_suffix;
+  if (block != nullptr && block->certain && block->count > 0 && log_wanted_(ESPHOME_LOG_LEVEL_VERBOSE))
+    regs_suffix = " regs=[" + format_registers_(*block) + "]";
+  ESP_LOGD(TAG, "[%s] #%u gap=%s len=%u [%s]%s%s", this->timestamp_().c_str(), (unsigned) this->seq_, gap.c_str(),
+           (unsigned) len, to_hex_(data, len).c_str(), ascii_suffix.c_str(), regs_suffix.c_str());
 }
 
-std::string AroThermModbus::format_registers_(const uint8_t *data, size_t len) {
-  const uint8_t func = data[1];
-  uint16_t start_reg = 0;
-  size_t n_regs = 0;
-  const uint8_t *payload = nullptr;
-
-  if (func == FUNCTION_READ_HOLDING_REGISTERS) {
-    if (len == FIXED_ADU_LEN)
-      return "";  // read request - already recorded by decode_message_()
-    const uint8_t byte_count = data[READ_RESPONSE_BYTE_COUNT_OFFSET];
-    if (byte_count % 2 != 0 || (size_t) (READ_RESPONSE_HEADER_LEN + byte_count + ADU_CRC_LEN) != len)
-      return "";
-    n_regs = byte_count / 2;
-    if (n_regs != this->last_read_count_)
-      return "";
-    start_reg = this->last_read_start_reg_;
-    payload = data + READ_RESPONSE_HEADER_LEN;
-  } else if (func == FUNCTION_WRITE_MULTIPLE_REGISTERS) {
-    if (len == FIXED_ADU_LEN)
-      return "";
-    start_reg = (uint16_t) ((data[2] << 8) | data[3]);
-    const uint16_t count = (uint16_t) ((data[4] << 8) | data[5]);
-    const uint8_t byte_count = data[WRITE_REQUEST_BYTE_COUNT_OFFSET];
-    if (byte_count != count * 2 || (size_t) (WRITE_REQUEST_HEADER_LEN + byte_count + ADU_CRC_LEN) != len)
-      return "";
-    n_regs = count;
-    payload = data + WRITE_REQUEST_HEADER_LEN;
-  } else {
-    return "";
-  }
-
+std::string AroThermModbus::format_registers_(const RegisterBlock &block) {
   std::string out;
-  out.reserve(n_regs * 17);
+  out.reserve(block.count * 17);
   char buf[24];
-  for (size_t i = 0; i < n_regs; i++) {
-    const uint16_t raw = (uint16_t) ((payload[2 * i] << 8) | payload[2 * i + 1]);
-    snprintf(buf, sizeof(buf), "%s%04X=%04X(%.2f)", i ? " " : "", (unsigned) (start_reg + i), raw,
+  for (size_t i = 0; i < block.count; i++) {
+    const uint16_t raw = block.word(i);
+    snprintf(buf, sizeof(buf), "%s%04X=%04X(%.2f)", i ? " " : "", (unsigned) (block.start + i), raw,
               (int16_t) raw / 16.0f);
     out += buf;
   }
@@ -439,56 +524,90 @@ bool AroThermModbus::should_publish_(RegisterSensor &rs, uint32_t raw) {
   return true;
 }
 
-void AroThermModbus::publish_block_(const uint8_t *data, size_t header_len, uint16_t base_register, size_t count) {
+void AroThermModbus::publish_unknown_(RegisterSensor &rs) {
+  if (!rs.published)
+    return;
+  rs.published = false;
+  rs.sensor->publish_state(NAN);
+}
+
+void AroThermModbus::publish_unknown_(RegisterBinarySensor &rb) {
+  if (!rb.published)
+    return;
+  rb.published = false;
+  rb.sensor->invalidate_state();
+}
+
+void AroThermModbus::publish_block_(const RegisterBlock &block) {
   for (auto &rs : this->sensors_) {
-    if (rs.register_address < base_register || rs.register_address >= base_register + count)
+    if (rs.register_address < block.start || rs.register_address >= block.start + block.count)
       continue;
-    const size_t offset = rs.register_address - base_register;
-    const size_t byte_off = header_len + ADU_REGISTER_FIELD_LEN * offset;
+    const size_t offset = rs.register_address - block.start;
     if (rs.scale == Scale::F32) {
       // Needs this register and the next, so it must not run off the block.
-      if (offset + 1 >= count)
+      if (offset + 1 >= block.count)
         continue;
-      const uint32_t bits = ((uint32_t) data[byte_off] << 24) | ((uint32_t) data[byte_off + 1] << 16) |
-                            ((uint32_t) data[byte_off + 2] << 8) | (uint32_t) data[byte_off + 3];
+      const uint32_t bits = ((uint32_t) block.word(offset) << 16) | block.word(offset + 1);
       float value;
       memcpy(&value, &bits, sizeof(value));
-      if (std::isfinite(value) && this->should_publish_(rs, bits))
+      rs.last_seen_us = this->last_byte_us_;
+      if (!std::isfinite(value)) {
+        publish_unknown_(rs);
+      } else if (this->should_publish_(rs, bits)) {
         rs.sensor->publish_state(value);
+      }
       continue;
     }
-    const uint16_t word = (uint16_t) ((data[byte_off] << 8) | data[byte_off + 1]);
-    // "No sensor fitted": publish nothing, so the entity stays unknown
-    // instead of reporting the sentinel scaled into range. 0x8000 on a
-    // temperature is -2048 C and is always this; other scales name their own
-    // word, because 0xFFFF can be a legitimate state elsewhere.
-    if (word == rs.no_value || (rs.scale == Scale::D2C && word == 0x8000))
+    const uint16_t word = block.word(offset);
+    rs.last_seen_us = this->last_byte_us_;
+    // "No sensor fitted", or one that has failed: unknown, instead of the
+    // sentinel scaled into range. 0x8000 on a temperature is -2048 C and is
+    // always this; other scales name their own word, because 0xFFFF can be a
+    // legitimate state elsewhere.
+    if (word == rs.no_value || (rs.scale == Scale::D2C && word == 0x8000)) {
+      publish_unknown_(rs);
       continue;
+    }
     if (!this->should_publish_(rs, word))
       continue;
     const int32_t raw = rs.scale == Scale::URAW ? (int32_t) word : (int32_t) (int16_t) word;
     rs.sensor->publish_state(scale_value_(rs.scale, raw));
   }
 
-  for (auto &ts : this->text_sensors_) {
-    if (ts.register_address < base_register || ts.register_address >= base_register + count)
+  for (auto &rb : this->binary_sensors_) {
+    if (rb.register_address < block.start || rb.register_address >= block.start + block.count)
       continue;
-    const size_t offset = ts.register_address - base_register;
-    auto reg = [&](size_t i) -> uint16_t {
-      const size_t off = header_len + ADU_REGISTER_FIELD_LEN * (offset + i);
-      return (uint16_t) ((data[off] << 8) | data[off + 1]);
-    };
+    const uint16_t word = block.word(rb.register_address - block.start);
+    rb.last_seen_us = this->last_byte_us_;
+    if (word > 1) {
+      publish_unknown_(rb);
+      continue;
+    }
+    const bool on = word == 1;
+    if (rb.published && on == rb.last)
+      continue;
+    rb.published = true;
+    rb.last = on;
+    rb.sensor->publish_state(on);
+  }
+
+  for (auto &ts : this->text_sensors_) {
+    if (ts.register_address < block.start || ts.register_address >= block.start + block.count)
+      continue;
+    const size_t offset = ts.register_address - block.start;
+    auto reg = [&](size_t i) -> uint16_t { return block.word(offset + i); };
+    ts.last_seen_us = this->last_byte_us_;
     std::string text;
     if (ts.kind == TextKind::FIRMWARE_VERSION) {
       // Needs this register and the next two.
-      if (offset + 2 >= count)
+      if (offset + 2 >= block.count)
         continue;
       char buf[24];
       snprintf(buf, sizeof(buf), "%u.%u.%u", (unsigned) reg(0), (unsigned) reg(1), (unsigned) reg(2));
       text = buf;
     } else if (ts.kind == TextKind::SERIAL_NUMBER) {
       static constexpr size_t SERIAL_REGISTERS = 18;
-      if (offset + SERIAL_REGISTERS > count)
+      if (offset + SERIAL_REGISTERS > block.count)
         continue;
       for (size_t i = 0; i < SERIAL_REGISTERS; i++) {
         const uint16_t word = reg(i);
@@ -550,39 +669,37 @@ std::string AroThermModbus::ramp_state_text_(uint16_t raw) {
   return text;
 }
 
-void AroThermModbus::decode_message_(const uint8_t *data, size_t len) {
-  if (!modbus_crc_valid_(data, len))
-    return;
+bool AroThermModbus::parse_adu_(const uint8_t *data, size_t len, RegisterBlock *block) {
+  const uint16_t start = (uint16_t) ((data[2] << 8) | data[3]);
+  const uint16_t count = (uint16_t) ((data[4] << 8) | data[5]);
+
+  if (data[1] == FUNCTION_WRITE_MULTIPLE_REGISTERS) {
+    if (len == FIXED_ADU_LEN)
+      return false;  // the acknowledgement
+    const uint8_t byte_count = data[WRITE_REQUEST_BYTE_COUNT_OFFSET];
+    if (byte_count != count * 2 || WRITE_REQUEST_HEADER_LEN + byte_count + ADU_CRC_LEN != len)
+      return false;
+    *block = {start, count, data + WRITE_REQUEST_HEADER_LEN, true};
+    return true;
+  }
 
   // A read request names the block its response belongs to; the response
   // itself carries no start address. Remember it for the next response.
-  if (len == FIXED_ADU_LEN && data[1] == FUNCTION_READ_HOLDING_REGISTERS) {
-    this->last_read_start_reg_ = (uint16_t) ((data[2] << 8) | data[3]);
-    this->last_read_count_ = (uint16_t) ((data[4] << 8) | data[5]);
-    return;
+  if (len == FIXED_ADU_LEN) {
+    this->last_read_start_reg_ = start;
+    this->last_read_count_ = count;
+    return false;
   }
-
-  if (len >= ADU_ADDRESS_LEN + ADU_FUNCTION_LEN && data[1] == FUNCTION_WRITE_MULTIPLE_REGISTERS) {
-    if (len < WRITE_REQUEST_HEADER_LEN + ADU_CRC_LEN)
-      return;
-    const uint16_t start_reg = (uint16_t) ((data[2] << 8) | data[3]);
-    const uint16_t count = (uint16_t) ((data[4] << 8) | data[5]);
-    const uint8_t byte_count = data[WRITE_REQUEST_BYTE_COUNT_OFFSET];
-    if (byte_count != count * 2 || (size_t) (WRITE_REQUEST_HEADER_LEN + byte_count + ADU_CRC_LEN) != len)
-      return; 
-    this->publish_block_(data, WRITE_REQUEST_HEADER_LEN, start_reg, count);
-    return;
-  }
-
-  if (len < READ_RESPONSE_HEADER_LEN + ADU_CRC_LEN || data[1] != FUNCTION_READ_HOLDING_REGISTERS)
-    return;
 
   const uint8_t byte_count = data[READ_RESPONSE_BYTE_COUNT_OFFSET];
-  if (byte_count % 2 != 0 || (size_t) (READ_RESPONSE_HEADER_LEN + byte_count + ADU_CRC_LEN) != len)
-    return;
+  if (byte_count % 2 != 0 || READ_RESPONSE_HEADER_LEN + byte_count + ADU_CRC_LEN != len)
+    return false;
+  this->last_answer_us_ = this->last_byte_us_;
+  this->publish_bus_connected_(true);
   const size_t n_regs = byte_count / 2;
 
   uint16_t base_register;
+  bool certain = false;
   if (n_regs == this->last_read_count_ && this->last_read_start_reg_ != 0) {
     // Normal case: the response to the read request seen just before it.
     // This also covers units whose blocks have other lengths than the
@@ -590,6 +707,7 @@ void AroThermModbus::decode_message_(const uint8_t *data, size_t len) {
     // VWL 75/8.2, indoor unit VWL 77/8.2 IS) reads 32 registers from
     // 0x2000 instead of 34.
     base_register = this->last_read_start_reg_;
+    certain = true;
   } else if (n_regs == 34) {  // fallback: no matching request seen yet
     base_register = 0x2000;
   } else if (n_regs == 32) {  // the same block on an aroTHERM Split plus
@@ -599,9 +717,10 @@ void AroThermModbus::decode_message_(const uint8_t *data, size_t len) {
   } else if (n_regs == 73) {
     base_register = 0x2200;
   } else {
-    return;
+    return false;
   }
-  this->publish_block_(data, READ_RESPONSE_HEADER_LEN, base_register, n_regs);
+  *block = {base_register, n_regs, data + READ_RESPONSE_HEADER_LEN, certain};
+  return true;
 }
 
 }  // namespace arotherm_modbus

@@ -3,9 +3,10 @@
 ```
 python3 tests/run_tests.py          # host tests: python3 + g++ or clang++ (CXX=...)
 python3 tests/esphome_config.py     # `esphome config` on the example yaml (needs esphome)
+python3 tests/firmware_build.py     # compiles real firmware (needs esphome; minutes per variant)
 ```
 
-Both run in GitHub Actions on every push and pull request
+All three run in GitHub Actions on every push and pull request
 (`.github/workflows/tests.yml`).
 
 ## How it works
@@ -15,25 +16,32 @@ on the host, against the stand-in ESPHome headers in [`host/`](host/), together
 with [`harness.cpp`](harness.cpp). The harness feeds bytes in through
 `process_byte_()` - the same function `loop()` hands every received UART byte
 to - so framing, CRC checks, read-request tracking, decoding and the
-`DEBUG` log line are all the shipped code. Only the ESP32 UART interrupt and
-ring buffer are not exercised.
+log lines are all the shipped code. Silence on the bus is played through
+`check_timeouts_()`, with a clock the harness sets. The ESP32 UART interrupt and
+ring buffer are not exercised here: `firmware_build.py` at least compiles them,
+on both frameworks and both chips.
 
 What the component publishes and logs is compared against
 [`modbus_ref.py`](modbus_ref.py), an independent Python reference decoder
 written from the protocol rules rather than translated from the C++. The
 sensor table (key, register, scale) is the one thing they share: it is read
-from `components/arotherm_modbus/__init__.py`, so a new `SensorDef` is
-covered automatically.
+from `components/arotherm_modbus/__init__.py`, so a new
+`SensorDef`, `BinarySensorDef` or `TextSensorDef` is covered automatically.
 
 | check | what it catches |
 |---|---|
-| **unit** - [`unit_cases.py`](unit_cases.py) | one scenario per decoding rule with the expected publishes written out: request attribution for 32/34/35-register `0x2000` blocks, the count fallback after boot or a lost request, dropping what can't be placed, signed and unsigned values, every scale (raw, unsigned raw, `/10`, `/50`, `/1000`, D2C and the 32-bit floats - including a float cut off by the end of its block and one that decodes to NaN/infinity), the three text sensors (serial number, firmware version, compressor ramp state: decoding, a value cut off by its block, publishing on change only), "no sensor fitted" markers publishing nothing (and `0xFFFF` still publishing where it is a state), unframed bytes logged as `UNFRAMED` in order, a 32-register response before any request placed in `0x2000`, the `0x1000` write block with and without `0x1019`, the `0x1100` block's calibration, CRC errors, line noise, byte-at-a-time arrival |
+| **unit** - [`unit_cases.py`](unit_cases.py) | one scenario per decoding rule with the expected publishes written out: request attribution for 32/34/35-register `0x2000` blocks, the count fallback after boot or a lost request, dropping what can't be placed, signed and unsigned values, every scale (raw, unsigned raw, `/10`, `/50`, `/1000`, D2C and the 32-bit floats - including a float cut off by the end of its block and one that decodes to NaN/infinity), the three text sensors (serial number, firmware version, compressor ramp state: decoding, a value cut off by its block, publishing on change only), "no sensor fitted" markers publishing nothing (and `0xFFFF` still publishing where it is a state), unframed bytes logged as `UNFRAMED` in order, a 32-register response before any request placed in `0x2000`, the `0x1000` write block with and without `0x1019`, the `0x1100` block's calibration, CRC errors, line noise, byte-at-a-time arrival, and what silence does: the timeout per register, a failed probe, the bus sensor, a message that never completes |
 | **framing** | every dataset, fed as one byte stream with no timing cues, must frame into exactly the ADUs it holds - and again with junk injected between every ADU |
 | **decode** | every ADU must publish exactly what the reference decoder says: same sensors, same order, same values (to 1e-4) |
 | **debug log** | the `regs=[...]` dump must match the reference's formatting of the same registers |
 | **expectations** | per-dataset facts in [`data/datasets.json`](data/datasets.json) (block shapes, which sensors appear, known values), written by hand |
 | **summary** | per-dataset ADU shapes and per-sensor count/first/last/min/max must match [`expected/`](expected/) - any behaviour change shows up as a diff there |
 | **hygiene** | no serial number in any file in `data/`, every data file listed in the manifest, every sensor key in `arotherm-modbus.yaml` exists |
+
+`esphome_config.py` runs ESPHome's own validation: the example must be accepted
+as it is, with every optional sensor on, trimmed for a Split plus, on an ESP32-S3
+and with only the required options, and configurations that can't work must be
+refused, such as an ESP32-C3 or a pin the flash chip uses.
 
 ## Datasets
 

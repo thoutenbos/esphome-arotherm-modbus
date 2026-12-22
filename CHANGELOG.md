@@ -5,36 +5,160 @@ configuration key, with the name used in the example
 [`arotherm-modbus.yaml`](arotherm-modbus.yaml) and the register they read;
 [`REGISTERS.md`](REGISTERS.md) has the evidence for each.
 
-## [Unreleased]
+## [v0.11.0] - 2026-12-22
+
+Sixteen new sensors, values that expire when the data stops, on/off sensors
+that say `on` and `off`, and a shorter example configuration. There is also a
+[dashboard card](https://github.com/thoutenbos/arotherm-modbus-card) now.
+**This release has breaking changes**, listed first.
+
+This version has 80 sensors (68 numeric, 9 on/off, 3 text), and `Bus Connected`.
+
+### Upgrading from v0.10.0
+
+Your configuration needs a change if it uses one of these:
+
+1. **`condensor_inlet_temp` and `condensor_outlet_temp`** are now
+   `condenser_inlet_temp` and `condenser_outlet_temp`. ESPHome refuses the old
+   keys.
+2. **Lambdas that read an on/off sensor**, such as
+   `id(defrost_active).state == 1`. The state is now `true` or `false`, so
+   write `id(defrost_active).state`. Sensor filters such as `delta` no longer
+   apply to these either.
+
+Then check in Home Assistant:
+
+3. **Entity IDs that change.** The old entities become unavailable and can be
+   deleted; their history stays under the old name. Dashboards and automations
+   need the new one.
+
+   | was | is now |
+   |---|---|
+   | `sensor.…_condensor_outlet_temp` | `sensor.…_condenser_outlet_temp` |
+   | `sensor.…_condensor_inlet_temp` | `sensor.…_condenser_inlet_temp` |
+   | `sensor.…_defrost_active` | `binary_sensor.…_defrost_active` |
+   | `sensor.…_defrost_sequence` | `binary_sensor.…_defrost_sequence` |
+   | `sensor.…_hot_water_mode_active` | `binary_sensor.…_hot_water_mode_active` |
+   | `sensor.…_silent_mode_active` | `binary_sensor.…_silent_mode_active` |
+   | `sensor.…_episode_active` | `binary_sensor.…_episode_active` |
+   | `sensor.…_lockout_flag` | `binary_sensor.…_lockout_flag` |
+   | `sensor.…_re_initialise_flag` | `binary_sensor.…_re_initialise_flag` |
+
+   Automations compare with `on` and `off` instead of `1` and `0`.
+4. **Repair notices about statistics.** For the flow and expansion valve
+   sensors, choose to update the unit without converting: the numbers are the
+   same. The statistics of codes such as `Demand Mode` can be deleted.
+
+**The new example has fewer sensors switched on.** If you replace your file
+with it, switch on what you use. If you keep your own file, nothing disappears.
+Compare it with the new one for `timeout`, `bus_connected`, `Status` and the
+corrected `Heat Pump COP`.
+
+### Breaking
+
+- **`condensor` is spelled `condenser`**, in the two keys and their names.
+- **Registers that only ever hold 0 or 1 are binary sensors**: the seven in the
+  table above. Any other word there makes the sensor unknown.
+- **Configurations that could never work are refused**: a second
+  `arotherm_modbus` in one device, a chip without UART2 such as the ESP32-C3,
+  and an `rx_pin` that the flash chip uses. ESP32-S3 pins above 39, refused
+  before, are accepted.
+- **The example needs ESPHome 2025.12 or newer.**
+
+### Added
+
+| key | name | register | what it is |
+|---|---|---|---|
+| `defrost_capacity_loss_threshold` | Defrost Capacity Loss Threshold | `0x2149` | % - the capacity loss that starts a defrost |
+| `defrost_temp_difference_threshold` | Defrost Temp Difference Threshold | `0x2156` | K - the second trigger: air inlet minus evaporating temperature |
+| `tray_heater_active` | Tray Heater Active | `0x212F` | on/off - the condensate tray heater |
+| `subcooling_target` | Subcooling Target | `0x2129` | K - what the expansion valve works towards |
+
+Switched off in the example configuration:
+
+| key | name | register | what it is |
+|---|---|---|---|
+| `pump_flow_estimate` | Pump Flow Estimate | `0x2020` | L/h - the flow the pump works out from its own operation |
+| `compressor_motor_voltage` | Compressor Motor Voltage | `0x201E` | V - the inverter's output |
+| `compressor_motor_current` | Compressor Motor Current | `0x201F` | A |
+| `drive_power_stage_temp` | Drive Power Stage Temp | `0x214F` | °C - the hot part of the inverter |
+| `drive_ambient_temp` | Drive Ambient Temp | `0x2153` | °C |
+| `eev_min_position` | EEV Min Position | `0x2142` | steps - the expansion valve's lower limit |
+| `silent_mode_reduction` | Silent Mode Reduction | `0x1101` | % - the silent mode setting |
+| `frost_model_capacity_term` | Frost Model Capacity Term | `0x214B` | above 0 while the unit keeps track of frost |
+| `evaporating_temp_lower_limit` | BETA Evaporating Temp Lower Limit | `0x2157` | °C |
+| `defrost_trigger` | BETA Defrost Trigger | `0x2158` | which of the two triggers started a defrost |
+| `status_code` | BETA Status Code | `0x210A` | an abnormal status code such as S.314 |
+| `test_step_complete` | BETA Test Step Complete | `0x2004` | on/off - the end of a forced defrost |
+
+`BETA` in a name means that what the register holds is likely, not certain.
+
+- **Values expire.** A sensor becomes unknown when its register has not been
+  seen for `timeout` (new option, default `30s`, 10 s to 30 min; `0s` keeps the
+  last value, as before). Until now a dead bus left every sensor on its last
+  reading for good.
+- **`bus_connected`**, an on/off sensor that is on while the outdoor unit
+  answers.
+- **`heartbeat`** (new option, default `60s`, at most `30min`): values are
+  published when they change, and unchanged ones once per heartbeat. Before
+  this, every register went to Home Assistant on every poll, about every 1.2
+  seconds, whether it had moved or not. On a unit in standby that cuts traffic
+  from about 3,000 states a minute to about 60. `heartbeat: 0s` restores the old
+  behaviour. Automations on `on_value` now run on changes and heartbeats rather
+  than on every poll.
+- **`Status`** in the example configuration: one word for what the heat pump is
+  doing, such as `Heating`, `Defrosting` or `Waiting`.
+- Documentation: a new [`README.md`](README.md) with a step-by-step start, and
+  [`SENSORS.md`](SENSORS.md) for what every sensor means.
+
+### Changed
+
+- **The example configuration** is in three groups: 16 main sensors, 33 shown
+  under *Diagnostic*, and 35 switched off. On the reference unit that sent about
+  45% fewer updates while heating than with all 84 on. The timers send at most
+  one value in 30 s.
+- **`Heat Pump COP`** in the example is unknown whenever it would mean nothing,
+  instead of `0` or its last value: with the compressor stopped, for the first
+  two minutes of a run, and during a defrost, when the reported heat is taken
+  *from* the house. `Carnot Efficiency` follows it. Copy the lambdas into an
+  existing configuration to pick this up.
+- **Units and types**: flow in `L/h` and valve positions in `steps`; temperature
+  differences and the pump command are no longer typed as a temperature and a
+  power factor. Codes no longer have a state class, so Home Assistant stops
+  averaging them.
+- **The second `Building Circuit Flow`**, `building_circuit_flow_split`, is
+  called `Building Circuit Flow Split` in the example.
+- **Logging**: the decoded `regs=[...]` part of a message is only logged at
+  `VERBOSE`, which takes a `DEBUG` log from 6.0 to 2.2 kB/s, and no text is built
+  for a level that is off. A single `0x00` byte left over between messages is
+  logged at `VERBOSE` instead of as a warning. The settings are shown when a log
+  client connects.
+- **`time_id` is optional.** It only puts the time in the log lines.
+- About 15 kB less RAM.
 
 ### Fixed
 
 - **Builds with ESP-IDF 6** (ESPHome 2026.12 and later), which failed with
   `soc/uart_periph.h: No such file or directory`
   ([#7](https://github.com/thoutenbos/esphome-arotherm-modbus/issues/7)).
-  ESP-IDF 6.0 moved the header to `hal/uart_periph.h`; the component now
-  includes whichever exists, so ESP-IDF 5 builds are unchanged.
+- A probe that fails while running makes its sensor unknown instead of leaving
+  the last reading.
+- Valid messages that arrive right behind a corrupt one are no longer lost.
 
-### Changed
+### New in the register map
 
-- **Values are published when they change**, with unchanged ones
-  republished every `heartbeat` (new option, default `60s`, at most
-  `30min`). Before this, every register went to Home Assistant on every
-  poll, about every 1.2 seconds, whether it had moved or not. On a unit in
-  standby that cuts traffic from about 3,000 states a minute to about 60.
-  `heartbeat: 0s` restores the old behaviour. Automations on `on_value`
-  now run on changes and heartbeats rather than on every poll.
-- **`Heat Pump COP`** in the example configuration no longer reads `0` at
-  each compressor start, and no longer holds its last value through the
-  time the compressor is off. It publishes unknown (NaN) instead of
-  skipping a publish, and waits two minutes into each run, until
-  `Heat Output` has caught up with the warming water. `Carnot Efficiency`
-  follows it. Copy the two lambdas into an existing configuration to pick
-  this up.
-- A single `0x00` byte left over between messages - several per poll on
-  some RS-485 adapters, from the line settling as the bus turns around - is
-  now logged at `VERBOSE` instead of as an `incomplete message discarded`
-  warning. Longer fragments are still warnings.
+All registers that were still open were gone through again; see
+[`REGISTERS.md`](REGISTERS.md).
+
+- **A defrost has two triggers.** The capacity loss at or above its limit for
+  60 s, or the air inlet minus the evaporating temperature at or above its limit
+  for 300 s. The unit publishes both limits.
+- **The capacity-loss limit is a curve**, not a fixed 15%: 18% at an evaporating
+  temperature of 0 °C, 15% between -5 and -15 °C, 10% at -25 °C.
+- **`Defrost Reference Attempt` counts failures**, not attempts: `0` means the
+  reference was taken at the first try.
+- **`Compressor Outlet Temp`** has reached 81.9 °C, so the earlier argument that
+  it can't be the discharge gas temperature is withdrawn.
 
 ## [v0.10.0] - 2026-11-19
 

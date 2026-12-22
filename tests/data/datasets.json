@@ -13,7 +13,7 @@
     "compressor_inlet_temp",
     "compressor_outlet_temp",
     "eev_outlet_temp",
-    "condensor_outlet_temp",
+    "condenser_outlet_temp",
     "air_inlet_temp",
     "flow_temp",
     "return_temp",
@@ -24,7 +24,8 @@
     "water_pressure",
     "building_circuit_flow",
     "run_phase",
-    "active_current"
+    "active_current",
+    "pump_flow_estimate"
    ],
    "values": {
     "flow_temp": 27.0625,
@@ -80,6 +81,7 @@
     "lockout_duration": 480,
     "demand_state": 0,
     "fan_target_stable_time": 0,
+    "pump_flow_estimate": 0,
     "flow_return_calibration": 0,
     "derated_temp_ceiling": 80
    }
@@ -269,7 +271,16 @@
   "file": "split-plus_dhw-abort-status-314.hex",
   "unit": "aroTHERM Split plus (VWL 75/8.2 + VWL 77/8.2 IS), firmware 405.3.3",
   "source": "GitHub issue #4 (split-plus-datasets.zip), cut from a 60 h capture with tests/tools/import_capture.py; serials zeroed, CRCs resealed",
-  "description": "The outdoor unit aborts the charge at 57.1 C return: 0x210A goes 0xFFFF -> 314 in the same poll the speed target drops."
+  "description": "The outdoor unit aborts the charge at 57.1 C return: 0x210A goes 0xFFFF -> 314 in the same poll the speed target drops.",
+  "expect": {
+   "values": {
+    "status_code": [
+     314,
+     65535
+    ],
+    "fault_code": 65535
+   }
+  }
  },
  {
   "file": "split-plus_defrost-reverse.hex",
